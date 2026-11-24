@@ -14,10 +14,86 @@ import {
   User,
   Calendar,
   Layers,
-  Edit3
+  Edit3,
+  FileSpreadsheet,
+  BookOpen,
+  Pause,
+  Play,
+  ShieldAlert,
+  ChevronDown,
+  ChevronUp,
+  Sparkles,
+  RefreshCw
 } from 'lucide-react';
 import { renderLabel, canvasToMonochromeBitmap, renderBatchStripPng } from '../utils/labelRenderer';
-import { buildEscPosRasterPayload, printViaBluetooth, printViaSerial } from '../services/t02Printer';
+import {
+  buildEscPosRasterPayload,
+  openBleSession,
+  sendRasterToCharacteristic,
+  closeBleSession,
+  printViaSerial,
+  sleep
+} from '../services/t02Printer';
+import {
+  appendResearchLogbook,
+  saveQueueCheckpoint,
+  getQueueCheckpoint,
+  clearQueueCheckpoint
+} from '../utils/storage';
+import BatchPatientModal from './BatchPatientModal';
+import ResearchLogbookModal from './ResearchLogbookModal';
+
+// Preset cepat obat riset (1-tap autofill untuk menghemat waktu Kiara)
+const RESEARCH_PRESETS = [
+  {
+    label: 'Paracetamol 500mg',
+    namaObat: 'Paracetamol 500mg',
+    jenisSediaan: 'Kaplet',
+    aturanPakai: '3 x 1 Sehari',
+    waktuMinum: 'Sesudah Makan',
+    catatan: 'Bila demam / nyeri'
+  },
+  {
+    label: 'Amoxicillin 500mg',
+    namaObat: 'Amoxicillin 500mg',
+    jenisSediaan: 'Kapsul',
+    aturanPakai: '3 x 1 Sehari',
+    waktuMinum: 'Sesudah Makan',
+    catatan: 'Habiskan (Antibiotik)'
+  },
+  {
+    label: 'Metformin 500mg',
+    namaObat: 'Metformin 500mg',
+    jenisSediaan: 'Tablet',
+    aturanPakai: '2 x 1 Sehari',
+    waktuMinum: 'Bersama Makan',
+    catatan: 'Riset Terapi Oral'
+  },
+  {
+    label: 'Amlodipine 5mg',
+    namaObat: 'Amlodipine 5mg',
+    jenisSediaan: 'Tablet',
+    aturanPakai: '1 x 1 Pagi',
+    waktuMinum: 'Sesudah Makan',
+    catatan: 'Kontrol Tekanan Darah'
+  },
+  {
+    label: 'Antasida DOEN',
+    namaObat: 'Antasida DOEN',
+    jenisSediaan: 'Tablet Kunyah',
+    aturanPakai: '3 x 1 Sehari',
+    waktuMinum: '1 Jam Sebelum Makan',
+    catatan: 'Dikunyah halus'
+  },
+  {
+    label: 'Cetirizine 10mg',
+    namaObat: 'Cetirizine 10mg',
+    jenisSediaan: 'Tablet',
+    aturanPakai: '1 x 1 Malam',
+    waktuMinum: 'Sebelum Tidur',
+    catatan: 'Bila gatal / alergi'
+  }
+];
 
 export default function PrintTab({
   fieldSchema,
@@ -27,7 +103,7 @@ export default function PrintTab({
   queue,
   setQueue
 }) {
-  // Informasi Header Stiker (Opsional Pasien, No. Resep, Tanggal)
+  // Informasi Header Stiker (Pasien & Resep)
   const [headerData, setHeaderData] = useState({
     instansi: 'INSTALASI FARMASI',
     namaPasien: '',
@@ -35,10 +111,8 @@ export default function PrintTab({
     tanggal: new Date().toLocaleDateString('id-ID')
   });
 
-  // Daftar obat yang sedang dimasukkan ke dalam 1 kertas stiker aktif
   const [labelMedicines, setLabelMedicines] = useState([]);
 
-  // Form input obat aktif yang sedang diketik
   const [currentDrugForm, setCurrentDrugForm] = useState(() => {
     const initial = {};
     fieldSchema.forEach((f) => {
@@ -47,33 +121,67 @@ export default function PrintTab({
     return initial;
   });
 
-  // State indeks obat yang sedang diedit (-1 jika sedang menambah obat baru)
   const [editingIndex, setEditingIndex] = useState(-1);
 
-  // Autocomplete pencarian master obat
+  // Autocomplete pencarian
   const [searchQuery, setSearchQuery] = useState('');
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
 
-  // Mode preview: false = normal, true = simulasi 1-bit monokrom
+  // Mode pratinjau & collapsible mobile
   const [isMonochromePreview, setIsMonochromePreview] = useState(true);
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
 
-  // Status proses cetak & riwayat log
+  // Kontrol cetak bertingkat (Staggered loop)
   const [isPrinting, setIsPrinting] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
   const [printProgress, setPrintProgress] = useState(0);
+  const [activePrintingIndex, setActivePrintingIndex] = useState(-1);
+  const [activeBleSession, setActiveBleSession] = useState(null);
+
+  // Modal batch & logbook
+  const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
+  const [isLogbookModalOpen, setIsLogbookModalOpen] = useState(false);
+
+  // Log status konsol
   const [statusLogs, setStatusLogs] = useState([
     {
       time: new Date().toLocaleTimeString(),
       level: 'info',
-      text: 'Sistem siap. Driver ESC/POS Raster 384px aktif.'
+      text: 'Sistem siap. Driver Staggered BLE 384px aktif.'
     }
   ]);
 
   const searchInputRef = useRef(null);
   const canvasRef = useRef(null);
   const logsEndRef = useRef(null);
+  const pauseRequestedRef = useRef(false);
+  const abortControllerRef = useRef(null);
 
-  // Filter master obat
+  // Muat checkpoint antrean jika ada di IndexedDB
+  useEffect(() => {
+    async function restoreCheckpoint() {
+      if (queue.length === 0) {
+        const saved = await getQueueCheckpoint();
+        if (saved && saved.length > 0) {
+          setQueue(saved);
+          addLog({
+            level: 'info',
+            text: `Memulihkan antrean tersimpan (${saved.length} stiker).`
+          });
+        }
+      }
+    }
+    restoreCheckpoint();
+  }, []);
+
+  // Simpan checkpoint setiap kali antrean berubah
+  useEffect(() => {
+    if (queue.length > 0) {
+      saveQueueCheckpoint(queue);
+    }
+  }, [queue]);
+
   const filteredMedicines = searchQuery.trim()
     ? medicines.filter((m) =>
         m.namaObat.toLowerCase().includes(searchQuery.toLowerCase())
@@ -82,7 +190,7 @@ export default function PrintTab({
 
   const addLog = useCallback((entry) => {
     setStatusLogs((prev) => [
-      ...prev.slice(-30),
+      ...prev.slice(-40),
       {
         time: new Date().toLocaleTimeString(),
         ...entry
@@ -94,11 +202,7 @@ export default function PrintTab({
     logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [statusLogs]);
 
-  useEffect(() => {
-    searchInputRef.current?.focus();
-  }, []);
-
-  // Objek label lengkap yang sedang aktif dirender ke Canvas
+  // Objek label aktif
   const currentActiveLabel = {
     header: headerData,
     medicines:
@@ -109,7 +213,6 @@ export default function PrintTab({
         : []
   };
 
-  // Render ulang canvas setiap kali ada perubahan pada header, daftar obat, form, atau kalibrasi
   useEffect(() => {
     if (canvasRef.current) {
       renderLabel(
@@ -123,7 +226,6 @@ export default function PrintTab({
     }
   }, [headerData, labelMedicines, currentDrugForm, fieldSchema, calibration, templateImage, isMonochromePreview]);
 
-  // Handler input field obat aktif
   const handleDrugFieldChange = (key, value) => {
     setCurrentDrugForm((prev) => ({
       ...prev,
@@ -131,7 +233,7 @@ export default function PrintTab({
     }));
   };
 
-  // Pilih obat dari dropdown autocomplete
+  // Pilih dari autocomplete master obat
   const selectMedicineFromAutocomplete = (medicine) => {
     const newForm = { ...currentDrugForm };
     fieldSchema.forEach((f) => {
@@ -143,7 +245,23 @@ export default function PrintTab({
     setHighlightedIndex(-1);
   };
 
-  // Bersihkan form isian obat aktif
+  // Terapkan chip preset obat riset (1-tap autofill)
+  const applyResearchPreset = (preset) => {
+    setCurrentDrugForm((prev) => ({
+      ...prev,
+      namaObat: preset.namaObat,
+      jenisSediaan: preset.jenisSediaan,
+      aturanPakai: preset.aturanPakai,
+      waktuMinum: preset.waktuMinum,
+      catatan: preset.catatan
+    }));
+    setSearchQuery(preset.namaObat);
+    addLog({
+      level: 'info',
+      text: `Preset diterapkan: ${preset.namaObat}`
+    });
+  };
+
   const clearCurrentDrugForm = () => {
     const emptyForm = {};
     fieldSchema.forEach((f) => {
@@ -152,144 +270,96 @@ export default function PrintTab({
     setCurrentDrugForm(emptyForm);
     setSearchQuery('');
     setEditingIndex(-1);
-    setShowSuggestions(false);
-    searchInputRef.current?.focus();
   };
 
-  // Tambah / Simpan obat aktif ke daftar obat dalam 1 kertas stiker
   const handleSaveDrugToCurrentPaper = () => {
     const primaryKey = fieldSchema[0]?.key || 'namaObat';
     if (!currentDrugForm[primaryKey] || String(currentDrugForm[primaryKey]).trim() === '') {
-      addLog({ level: 'warn', text: 'Nama obat wajib diisi sebelum ditambahkan ke kertas.' });
-      searchInputRef.current?.focus();
+      addLog({ level: 'error', text: 'Nama obat wajib diisi sebelum menambahkan ke kertas.' });
       return;
     }
 
     if (editingIndex >= 0) {
-      // Perbarui obat yang sedang diedit
-      setLabelMedicines((prev) => {
-        const next = [...prev];
-        next[editingIndex] = { ...currentDrugForm };
-        return next;
-      });
-      addLog({ level: 'info', text: `Obat #${editingIndex + 1} diperbarui di kertas ini.` });
+      const updated = [...labelMedicines];
+      updated[editingIndex] = { ...currentDrugForm };
+      setLabelMedicines(updated);
+      addLog({ level: 'info', text: `Obat #${editingIndex + 1} di kertas diperbarui.` });
+      setEditingIndex(-1);
     } else {
-      // Tambahkan sebagai obat baru di kertas ini
       setLabelMedicines((prev) => [...prev, { ...currentDrugForm }]);
-      addLog({
-        level: 'info',
-        text: `Obat "${currentDrugForm[primaryKey]}" ditambahkan ke stiker ini (${labelMedicines.length + 1} obat).`
-      });
+      addLog({ level: 'info', text: `Obat #${labelMedicines.length + 1} ditambahkan ke kertas.` });
     }
 
     clearCurrentDrugForm();
   };
 
-  // Hapus satu obat dari kertas stiker aktif
-  const handleRemoveDrugFromPaper = (indexToRemove) => {
-    setLabelMedicines((prev) => prev.filter((_, idx) => idx !== indexToRemove));
-    if (editingIndex === indexToRemove) {
+  const handleEditDrugInPaper = (drug, index) => {
+    setCurrentDrugForm({ ...drug });
+    setSearchQuery(drug.namaObat || '');
+    setEditingIndex(index);
+  };
+
+  const handleRemoveDrugFromPaper = (index) => {
+    setLabelMedicines((prev) => prev.filter((_, i) => i !== index));
+    if (editingIndex === index) {
       clearCurrentDrugForm();
     }
   };
 
-  // Edit obat yang sudah ada di kertas
-  const handleEditDrugInPaper = (drugItem, index) => {
-    setCurrentDrugForm({ ...drugItem });
-    setSearchQuery(drugItem.namaObat || '');
-    setEditingIndex(index);
-    searchInputRef.current?.focus();
-  };
-
-  // Masukkan SELURUH stiker kertas (1 atau multi-obat) ke dalam Antrean Cetak
-  const addCompletedPaperToQueue = useCallback(() => {
+  // Simpan stiker lengkap ke antrean
+  const addCompletedPaperToQueue = () => {
+    const primaryKey = fieldSchema[0]?.key || 'namaObat';
     let finalMedicines = [...labelMedicines];
 
-    // Jika di form obat ada data yang belum ditekan "+ Tambah Obat", otomatis sertakan
-    const primaryKey = fieldSchema[0]?.key || 'namaObat';
-    if (currentDrugForm[primaryKey] && String(currentDrugForm[primaryKey]).trim() !== '') {
-      if (editingIndex >= 0) {
-        finalMedicines[editingIndex] = { ...currentDrugForm };
+    if (finalMedicines.length === 0) {
+      if (currentDrugForm[primaryKey] && String(currentDrugForm[primaryKey]).trim() !== '') {
+        finalMedicines = [{ ...currentDrugForm }];
       } else {
-        finalMedicines.push({ ...currentDrugForm });
+        addLog({ level: 'error', text: 'Tidak ada obat yang valid untuk dimasukkan ke antrean.' });
+        return;
       }
     }
 
-    if (finalMedicines.length === 0) {
-      addLog({ level: 'warn', text: 'Tidak ada obat untuk dimasukkan ke antrean cetak!' });
-      searchInputRef.current?.focus();
-      return;
-    }
-
     const newQueueItem = {
-      id: `label-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      id: `paper-${Date.now()}`,
+      status: 'pending',
       data: {
         header: { ...headerData },
         medicines: finalMedicines
       },
       copies: 1,
-      createdAt: new Date()
+      createdAt: new Date().toISOString()
     };
 
     setQueue((prev) => [...prev, newQueueItem]);
-    addLog({
-      level: 'success',
-      text: `Stiker masuk antrean (${finalMedicines.length} obat${
-        headerData.namaPasien ? ` • Pasien: ${headerData.namaPasien}` : ''
-      }).`
-    });
-
-    // Reset stiker untuk pasien/pencetakan berikutnya
     setLabelMedicines([]);
     clearCurrentDrugForm();
+
+    // Redaksi privasi nama pasien di log
+    const maskedPatient = headerData.namaPasien
+      ? ` • Pasien: ${headerData.namaPasien.slice(0, 2)}***`
+      : '';
+    addLog({
+      level: 'success',
+      text: `Stiker masuk antrean (${finalMedicines.length} obat${maskedPatient}).`
+    });
+
+    // Reset nama pasien & resep agar siap untuk pasien berikutnya
     setHeaderData((prev) => ({
       ...prev,
       namaPasien: '',
       noResep: ''
     }));
-  }, [labelMedicines, currentDrugForm, editingIndex, fieldSchema, headerData, setQueue, addLog]);
-
-  // Shortcut keyboard Ctrl+Enter
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-        e.preventDefault();
-        addCompletedPaperToQueue();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [addCompletedPaperToQueue]);
-
-  // Navigasi keyboard autocomplete
-  const handleSearchKeyDown = (e) => {
-    if (!showSuggestions || filteredMedicines.length === 0) {
-      if (e.key === 'ArrowDown' && filteredMedicines.length > 0) {
-        setShowSuggestions(true);
-        setHighlightedIndex(0);
-        e.preventDefault();
-      }
-      return;
-    }
-
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      setHighlightedIndex((prev) => (prev < filteredMedicines.length - 1 ? prev + 1 : 0));
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setHighlightedIndex((prev) => (prev > 0 ? prev - 1 : filteredMedicines.length - 1));
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      if (highlightedIndex >= 0 && highlightedIndex < filteredMedicines.length) {
-        selectMedicineFromAutocomplete(filteredMedicines[highlightedIndex]);
-      }
-    } else if (e.key === 'Escape') {
-      setShowSuggestions(false);
-      setHighlightedIndex(-1);
-    }
   };
 
-  // Antrean: Ubah salinan (copies)
+  const handleImportBatch = (newItems) => {
+    setQueue((prev) => [...prev, ...newItems]);
+    addLog({
+      level: 'success',
+      text: `Berhasil menambahkan ${newItems.length} etiket dari berkas spreadsheet!`
+    });
+  };
+
   const updateCopies = (id, delta) => {
     setQueue((prev) =>
       prev.map((item) => {
@@ -306,107 +376,225 @@ export default function PrintTab({
     setQueue((prev) => prev.filter((item) => item.id !== id));
   };
 
-  const clearQueue = () => {
+  const clearQueue = async () => {
     setQueue([]);
+    await clearQueueCheckpoint();
     addLog({ level: 'info', text: 'Seluruh antrean cetak telah dikosongkan.' });
   };
 
-  // Bangun paket byte ESC/POS untuk seluruh antrean
-  const buildQueuePayload = () => {
-    if (queue.length === 0) {
-      throw new Error('Antrean cetak kosong.');
+  // Purge Session (Selesai Sesi Penelitian & Hapus Privasi Pasien)
+  const handlePurgeSession = async () => {
+    if (!window.confirm('Selesaikan sesi penelitian? Seluruh data antrean dan identitas pasien akan dihapus permanen dari memori HP.')) {
+      return;
     }
+    setQueue([]);
+    setLabelMedicines([]);
+    clearCurrentDrugForm();
+    await clearQueueCheckpoint();
+    setHeaderData({
+      instansi: 'INSTALASI FARMASI',
+      namaPasien: '',
+      noResep: '',
+      tanggal: new Date().toLocaleDateString('id-ID')
+    });
+    setStatusLogs([
+      {
+        time: new Date().toLocaleTimeString(),
+        level: 'info',
+        text: 'Sesi selesai. Seluruh data pasien telah dibersihkan demi privasi medis.'
+      }
+    ]);
+  };
 
+  // Helper untuk menghasilkan raster 1 etiket
+  const generateSingleLabelPacket = (item, isLast) => {
     const tempCanvas = document.createElement('canvas');
     const width = calibration.printer?.lebarCanvas || 384;
     const threshold = calibration.printer?.thresholdMonokrom || 140;
-    const feedLines = calibration.printer?.feedLinesAkhir || 40;
-    const allPackets = [];
+    const feedLines = isLast ? (calibration.printer?.feedLinesAkhir || 40) : 18;
+    const labelPayload = item.data || item.values || item;
 
-    queue.forEach((item, itemIdx) => {
-      const copies = Math.max(1, parseInt(item.copies, 10) || 1);
-      const labelPayload = item.data || item.values || item;
-
-      renderLabel(
-        tempCanvas,
-        labelPayload,
-        fieldSchema,
-        calibration,
-        templateImage,
-        false
-      );
-
-      const height = tempCanvas.height;
-      const { bitmap } = canvasToMonochromeBitmap(tempCanvas, threshold);
-
-      for (let c = 0; c < copies; c++) {
-        const isLast = itemIdx === queue.length - 1 && c === copies - 1;
-        const currentFeed = isLast ? feedLines : 16;
-        const packet = buildEscPosRasterPayload(bitmap, width, height, currentFeed);
-        allPackets.push(packet);
-      }
-    });
-
-    const totalBytes = allPackets.reduce((acc, p) => acc + p.length, 0);
-    const fullPayload = new Uint8Array(totalBytes);
-    let offset = 0;
-    for (const p of allPackets) {
-      fullPayload.set(p, offset);
-      offset += p.length;
-    }
-
-    return fullPayload;
+    renderLabel(tempCanvas, labelPayload, fieldSchema, calibration, templateImage, false);
+    const { bitmap } = canvasToMonochromeBitmap(tempCanvas, threshold);
+    return buildEscPosRasterPayload(bitmap, width, tempCanvas.height, feedLines);
   };
 
-  // Aksi Cetak Bluetooth BLE
-  const handlePrintBluetooth = async () => {
-    if (queue.length === 0) return;
+  // PENCETAKAN STAGGERED BLE (Aman Hardware & Bisa Resume saat Ganti Roll)
+  const handlePrintBluetoothStaggered = async () => {
+    if (queue.length === 0 || isPrinting) return;
+
+    pauseRequestedRef.current = false;
+    abortControllerRef.current = new AbortController();
     setIsPrinting(true);
+    setIsPaused(false);
     setPrintProgress(0);
-    addLog({ level: 'info', text: 'Menghubungkan ke printer via Web Bluetooth (BLE)...' });
+
+    let session = activeBleSession;
 
     try {
-      const payload = buildQueuePayload();
-      await printViaBluetooth(payload, calibration.printer, (status) => {
-        if (status.progress !== undefined) setPrintProgress(status.progress);
-        addLog({ level: status.level, text: status.text });
+      if (!session || !session.device?.gatt?.connected) {
+        addLog({ level: 'info', text: 'Membuka sesi Bluetooth (Phomemo T02)...' });
+        session = await openBleSession(calibration.printer, addLog);
+        if (!session) {
+          setIsPrinting(false);
+          return;
+        }
+        setActiveBleSession(session);
+      }
+
+      const totalItems = queue.length;
+      let processedCount = 0;
+
+      for (let i = 0; i < totalItems; i++) {
+        const item = queue[i];
+
+        // Lewati item yang sudah selesai tercetak sebelumnya
+        if (item.status === 'done') {
+          processedCount++;
+          continue;
+        }
+
+        // Cek jika operator menekan tombol Pause (misal untuk ganti roll kertas)
+        if (pauseRequestedRef.current) {
+          addLog({
+            level: 'warn',
+            text: `Pencetakan dijeda pada etiket #${i + 1}. Pasang roll kertas baru lalu klik Resume.`
+          });
+          setIsPaused(true);
+          setIsPrinting(false);
+          return;
+        }
+
+        setActivePrintingIndex(i);
+        setQueue((prev) =>
+          prev.map((q, idx) => (idx === i ? { ...q, status: 'printing' } : q))
+        );
+
+        const patientName = item.data?.header?.namaPasien || 'Pasien';
+        addLog({
+          level: 'info',
+          text: `Mencetak #${i + 1}/${totalItems} (${patientName})...`
+        });
+
+        const copies = Math.max(1, parseInt(item.copies, 10) || 1);
+        for (let c = 0; c < copies; c++) {
+          const isLastInQueue = i === totalItems - 1 && c === copies - 1;
+          const payload = generateSingleLabelPacket(item, isLastInQueue);
+
+          await sendRasterToCharacteristic(
+            session.characteristic,
+            payload,
+            calibration.printer,
+            (progress) => setPrintProgress(progress),
+            abortControllerRef.current.signal
+          );
+
+          // Jeda pendinginan aman antar-etiket (mencegah TPH overheat)
+          if (!isLastInQueue) {
+            const delay = i > 0 && i % 10 === 0 ? 5000 : 2000;
+            if (delay > 2000) {
+              addLog({ level: 'info', text: `Jeda pendinginan printhead (5 detik)...` });
+            }
+            await sleep(delay);
+          }
+        }
+
+        // Tandai item berhasil dicetak
+        setQueue((prev) =>
+          prev.map((q, idx) => (idx === i ? { ...q, status: 'done' } : q))
+        );
+        processedCount++;
+
+        // Catat ke Logbook Riset secara otomatis
+        const meds = item.data?.medicines || [];
+        const logEntries = meds.map((m) => ({
+          id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          timestamp: new Date().toISOString(),
+          tanggal: item.data?.header?.tanggal || new Date().toLocaleDateString('id-ID'),
+          noResep: item.data?.header?.noResep || '',
+          namaPasien: item.data?.header?.namaPasien || '',
+          namaObat: m.namaObat || '',
+          jenisSediaan: m.jenisSediaan || '',
+          aturanPakai: m.aturanPakai || '',
+          waktuMinum: m.waktuMinum || '',
+          catatan: m.catatan || '',
+          copies: item.copies || 1,
+          printMethod: 'BLE'
+        }));
+        await appendResearchLogbook(logEntries);
+      }
+
+      addLog({
+        level: 'success',
+        text: `Seluruh antrean (${totalItems} etiket) berhasil dicetak sempurna!`
       });
-      addLog({ level: 'success', text: `Cetak BLE berhasil selesai (${queue.length} stiker).` });
-    } catch (err) {
-      addLog({ level: 'error', text: `Cetak BLE gagal: ${err.message}` });
-    } finally {
       setIsPrinting(false);
-      setPrintProgress(0);
+      setIsPaused(false);
+      setActivePrintingIndex(-1);
+    } catch (err) {
+      addLog({ level: 'error', text: `Proses cetak terhenti: ${err.message}` });
+      setQueue((prev) =>
+        prev.map((q, idx) =>
+          idx === activePrintingIndex ? { ...q, status: 'failed' } : q
+        )
+      );
+      setIsPaused(true);
+      setIsPrinting(false);
     }
   };
 
-  // Aksi Cetak Serial COM
+  const handlePausePrint = () => {
+    pauseRequestedRef.current = true;
+    addLog({ level: 'warn', text: 'Meminta jeda cetak setelah etiket aktif selesai...' });
+  };
+
+  // Cetak Serial COM Port (Alternatif Cepat Kabel)
   const handlePrintSerial = async () => {
     if (queue.length === 0) return;
     setIsPrinting(true);
-    setPrintProgress(0);
-    addLog({ level: 'info', text: 'Menghubungkan ke COM Port via Web Serial API...' });
+    addLog({ level: 'info', text: 'Menghubungkan ke COM Port serial...' });
 
     try {
-      const payload = buildQueuePayload();
-      await printViaSerial(payload, calibration.printer, (status) => {
-        if (status.progress !== undefined) setPrintProgress(status.progress);
-        addLog({ level: status.level, text: status.text });
+      const tempCanvas = document.createElement('canvas');
+      const width = calibration.printer?.lebarCanvas || 384;
+      const threshold = calibration.printer?.thresholdMonokrom || 140;
+      const allPackets = [];
+
+      queue.forEach((item, itemIdx) => {
+        const copies = Math.max(1, parseInt(item.copies, 10) || 1);
+        const labelPayload = item.data || item.values || item;
+        renderLabel(tempCanvas, labelPayload, fieldSchema, calibration, templateImage, false);
+        const { bitmap } = canvasToMonochromeBitmap(tempCanvas, threshold);
+
+        for (let c = 0; c < copies; c++) {
+          const isLast = itemIdx === queue.length - 1 && c === copies - 1;
+          const packet = buildEscPosRasterPayload(bitmap, width, tempCanvas.height, isLast ? 40 : 18);
+          allPackets.push(packet);
+        }
       });
-      addLog({ level: 'success', text: 'Cetak via COM Port selesai.' });
+
+      const totalBytes = allPackets.reduce((acc, p) => acc + p.length, 0);
+      const fullPayload = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const p of allPackets) {
+        fullPayload.set(p, offset);
+        offset += p.length;
+      }
+
+      await printViaSerial(fullPayload, calibration.printer, addLog);
+      addLog({ level: 'success', text: 'Cetak via kabel COM Port selesai!' });
     } catch (err) {
-      addLog({ level: 'error', text: `Cetak Serial gagal: ${err.message}` });
+      addLog({ level: 'error', text: `Cetak serial gagal: ${err.message}` });
     } finally {
       setIsPrinting(false);
-      setPrintProgress(0);
     }
   };
 
-  // Aksi Unduh Batch PNG
+  // Unduh PNG Strip
   const handleDownloadBatchPng = async () => {
     if (queue.length === 0) return;
     try {
-      addLog({ level: 'info', text: 'Menghasilkan file gambar PNG gabungan vertikal...' });
+      addLog({ level: 'info', text: 'Menghasilkan berkas gambar PNG vertikal...' });
       const res = await renderBatchStripPng(queue, fieldSchema, calibration, templateImage);
       addLog({ level: 'success', text: `PNG strip (${res.count} stiker) berhasil diunduh.` });
     } catch (err) {
@@ -414,501 +602,670 @@ export default function PrintTab({
     }
   };
 
-  return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      {/* KOLOM KIRI: FORMULIR HEADER, FORM OBAT & DAFTAR MULTI-OBAT */}
-      <div className="lg:col-span-7 space-y-4">
-        {/* BAGIAN 1: INFORMASI HEADER STIKER (PASIEN & RESEP) */}
-        <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-xs space-y-3">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-            <h2 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
-              <User className="w-3.5 h-3.5 text-blue-900" />
-              Identitas Pasien & Resep (Opsional per Kertas)
-            </h2>
-            <span className="text-[11px] text-slate-500">
-              Mendukung multi-obat dalam 1 etiket
-            </span>
-          </div>
+  // Hitung jumlah etiket tersisa
+  const pendingCount = queue.filter((q) => q.status !== 'done').length;
+  const doneCount = queue.filter((q) => q.status === 'done').length;
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                Nama Pasien
-              </label>
-              <input
-                type="text"
-                value={headerData.namaPasien}
-                onChange={(e) => setHeaderData({ ...headerData, namaPasien: e.target.value })}
-                placeholder="Contoh: Tn. Bambang"
-                className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded focus:bg-white focus:outline-none focus:border-blue-900 font-medium"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                No. Resep / RM
-              </label>
-              <input
-                type="text"
-                value={headerData.noResep}
-                onChange={(e) => setHeaderData({ ...headerData, noResep: e.target.value })}
-                placeholder="Contoh: R/042"
-                className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded focus:bg-white focus:outline-none focus:border-blue-900 font-medium"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                Tanggal
-              </label>
-              <input
-                type="text"
-                value={headerData.tanggal}
-                onChange={(e) => setHeaderData({ ...headerData, tanggal: e.target.value })}
-                placeholder="DD/MM/YYYY"
-                className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded focus:bg-white focus:outline-none focus:border-blue-900 font-medium"
-              />
-            </div>
-          </div>
+  return (
+    <div className="space-y-4 pb-24 lg:pb-0">
+      {/* BAR SPEED-DIAL PRESETS RISET KIARA (1-TAP AUTOFILL) */}
+      <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-xs">
+        <div className="flex items-center justify-between mb-2">
+          <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5 uppercase tracking-wider">
+            <Sparkles className="w-3.5 h-3.5 text-blue-900" />
+            Pilihan Cepat Obat Riset (1-Tap Autofill)
+          </span>
+          <span className="text-[11px] text-slate-500 hidden sm:inline">
+            Klik untuk langsung mengisi seluruh kolom obat
+          </span>
         </div>
 
-        {/* BAGIAN 2: DAFTAR OBAT YANG SUDAH MASUK KE KERTAS INI */}
-        {labelMedicines.length > 0 && (
-          <div className="bg-blue-50/60 p-3.5 rounded-lg border border-blue-200 space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-blue-950 flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5 text-blue-900" />
-                Daftar Obat pada Kertas Ini ({labelMedicines.length} Obat)
-              </span>
-              <span className="text-[11px] text-blue-800">
-                Akan dicetak bersambung dalam 1 stiker
-              </span>
-            </div>
-
-            <div className="space-y-1.5 max-h-48 overflow-y-auto">
-              {labelMedicines.map((item, idx) => (
-                <div
-                  key={idx}
-                  className="bg-white p-2.5 rounded border border-blue-200 flex items-center justify-between text-xs shadow-xs"
-                >
-                  <div className="flex-1 min-w-0 pr-2">
-                    <span className="font-bold text-slate-900 block truncate">
-                      {idx + 1}. {item.namaObat} {item.jenisSediaan ? `(${item.jenisSediaan})` : ''}
-                    </span>
-                    <span className="text-[11px] text-slate-600 block truncate">
-                      {item.aturanPakai} • {item.waktuMinum} {item.catatan ? `• ${item.catatan}` : ''}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handleEditDrugInPaper(item, idx)}
-                      className="p-1 text-blue-700 hover:bg-blue-50 rounded"
-                      title="Edit obat ini"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveDrugFromPaper(idx)}
-                      className="p-1 text-slate-400 hover:text-rose-600 rounded"
-                      title="Hapus dari kertas ini"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* BAGIAN 3: PENCARIAN CEPAT & FORM INPUT OBAT */}
-        <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-xs space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-            <h2 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
-              <Search className="w-3.5 h-3.5 text-blue-900" />
-              {editingIndex >= 0
-                ? `Edit Obat #${editingIndex + 1} di Kertas Ini`
-                : labelMedicines.length > 0
-                ? `Tambah Obat #${labelMedicines.length + 1} ke Kertas Ini`
-                : 'Pilih & Isi Data Obat'}
-            </h2>
-            {editingIndex >= 0 && (
-              <button
-                type="button"
-                onClick={clearCurrentDrugForm}
-                className="text-[11px] text-rose-600 hover:underline"
-              >
-                Batal Edit
-              </button>
-            )}
-          </div>
-
-          {/* Autocomplete Pencarian */}
-          <div className="relative">
-            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-              Cari Cepat Master Obat
-            </label>
-            <div className="relative">
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setShowSuggestions(true);
-                  setHighlightedIndex(-1);
-                }}
-                onFocus={() => {
-                  if (searchQuery.trim()) setShowSuggestions(true);
-                }}
-                onKeyDown={handleSearchKeyDown}
-                placeholder="Ketik nama obat (contoh: Paracetamol, Amoxicillin)..."
-                className="w-full pl-8 pr-3 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-300 rounded focus:bg-white focus:outline-none focus:border-blue-900 font-medium transition"
-              />
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-            </div>
-
-            {/* Dropdown Autocomplete */}
-            {showSuggestions && filteredMedicines.length > 0 && (
-              <div className="absolute left-0 right-0 top-[60px] z-30 bg-white border border-slate-300 rounded-md shadow-lg max-h-52 overflow-y-auto divide-y divide-slate-100">
-                {filteredMedicines.map((med, idx) => (
-                  <div
-                    key={med.id || idx}
-                    onClick={() => selectMedicineFromAutocomplete(med)}
-                    onMouseEnter={() => setHighlightedIndex(idx)}
-                    className={`px-3 py-2 cursor-pointer text-xs flex items-center justify-between ${
-                      highlightedIndex === idx
-                        ? 'bg-blue-50 text-blue-950 font-semibold'
-                        : 'text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <div>
-                      <span className="font-bold text-slate-900 block">{med.namaObat}</span>
-                      <span className="text-[11px] text-slate-500">
-                        {med.jenisSediaan} • {med.aturanPakai} • {med.waktuMinum}
-                      </span>
-                    </div>
-                    <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-mono">
-                      Pilih ↵
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Form Dinamis Berdasarkan Skema Kolom */}
-          <div className="space-y-3 pt-1">
-            {fieldSchema.map((field) => {
-              const value = currentDrugForm[field.key] || '';
-              return (
-                <div key={field.key} className="space-y-1">
-                  <label className="block text-[11px] font-semibold text-slate-700 flex items-center justify-between">
-                    <span>
-                      {field.label}
-                      {field.required && <span className="text-rose-500 ml-1">*</span>}
-                    </span>
-                  </label>
-
-                  <input
-                    type="text"
-                    value={value}
-                    onChange={(e) => handleDrugFieldChange(field.key, e.target.value)}
-                    placeholder={field.placeholder || `Masukkan ${field.label}...`}
-                    className="w-full px-3 py-1.5 text-xs sm:text-sm bg-white border border-slate-300 rounded focus:outline-none focus:border-blue-900 font-medium"
-                  />
-
-                  {/* Tombol Opsi Pilihan Cepat */}
-                  {field.quickOptions && field.quickOptions.length > 0 && (
-                    <div className="flex flex-wrap gap-1 pt-0.5">
-                      {field.quickOptions.map((opt) => {
-                        const isSelected = value === opt;
-                        return (
-                          <button
-                            key={opt}
-                            type="button"
-                            onClick={() => handleDrugFieldChange(field.key, opt)}
-                            className={`px-2 py-0.5 text-[11px] rounded border transition ${
-                              isSelected
-                                ? 'bg-blue-900 text-white border-blue-900 font-semibold'
-                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                            }`}
-                          >
-                            {opt}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Tombol Aksi Form */}
-          <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
-            {/* Tombol Tambah Obat ke Kertas Ini */}
+        <div className="flex gap-2 overflow-x-auto pb-1 text-xs no-scrollbar">
+          {RESEARCH_PRESETS.map((preset, idx) => (
             <button
+              key={idx}
               type="button"
-              onClick={handleSaveDrugToCurrentPaper}
-              className="bg-white hover:bg-slate-50 text-blue-900 border border-blue-900 px-3 py-2 rounded text-xs font-bold flex items-center justify-center gap-1.5 transition"
+              onClick={() => applyResearchPreset(preset)}
+              className="shrink-0 px-3 py-1.5 bg-blue-50/80 hover:bg-blue-100/90 text-blue-950 font-semibold rounded-lg border border-blue-200 transition min-h-[36px] flex items-center gap-1"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>
-                {editingIndex >= 0
-                  ? 'Simpan Perubahan Obat'
-                  : '+ Tambah Obat ke Kertas Ini'}
-              </span>
+              <span>{preset.label}</span>
             </button>
-
-            {/* Tombol Simpan Kertas ke Antrean Cetak (Ctrl+Enter) */}
-            <button
-              type="button"
-              onClick={addCompletedPaperToQueue}
-              className="bg-slate-900 hover:bg-slate-800 active:bg-slate-950 text-white px-4 py-2 rounded text-xs sm:text-sm font-bold shadow-xs flex items-center justify-center gap-2 transition"
-            >
-              <span>Simpan Stiker ke Antrean</span>
-              <kbd className="px-1.5 py-0.5 text-[10px] bg-slate-800 border border-slate-700 rounded font-mono text-slate-300">
-                Ctrl + Enter
-              </kbd>
-            </button>
-          </div>
+          ))}
         </div>
       </div>
 
-      {/* KOLOM KANAN: PREVIEW CANVAS, ANTREAN CETAK, AKSI & KONSOL */}
-      <div className="lg:col-span-5 space-y-4">
-        {/* Panel Pratinjau Canvas Langsung */}
-        <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-xs space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
-              <Eye className="w-3.5 h-3.5 text-blue-900" />
-              Pratinjau Stiker ({currentActiveLabel.medicines.length} Obat)
-            </h3>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* KOLOM KIRI: FORMULIR INPUT */}
+        <div className="lg:col-span-7 space-y-4">
+          {/* IDENTITAS PASIEN & RESEP */}
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+              <h2 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
+                <User className="w-3.5 h-3.5 text-blue-900" />
+                Identitas Pasien & Resep
+              </h2>
+              <div className="flex items-center space-x-2">
+                <button
+                  type="button"
+                  onClick={() => setIsBatchModalOpen(true)}
+                  className="px-2.5 py-1 bg-blue-900 text-white rounded text-[11px] font-bold flex items-center gap-1 hover:bg-blue-800 transition"
+                  title="Impor banyak pasien dari Excel/CSV"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Impor Excel/CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsLogbookModalOpen(true)}
+                  className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-[11px] font-semibold flex items-center gap-1 transition"
+                  title="Lihat riwayat cetak riset"
+                >
+                  <BookOpen className="w-3.5 h-3.5 text-slate-600" />
+                  <span className="hidden sm:inline">Logbook</span>
+                </button>
+              </div>
+            </div>
 
-            {/* Toggle Normal / Monokrom */}
-            <div className="flex items-center space-x-1 bg-slate-100 p-0.5 rounded text-xs">
-              <button
-                type="button"
-                onClick={() => setIsMonochromePreview(false)}
-                className={`px-2 py-0.5 rounded text-[11px] font-medium transition ${
-                  !isMonochromePreview ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                }`}
-              >
-                Normal
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsMonochromePreview(true)}
-                className={`px-2 py-0.5 rounded text-[11px] font-medium transition ${
-                  isMonochromePreview ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600'
-                }`}
-              >
-                1-Bit Monokrom
-              </button>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Nama Pasien / Subjek
+                </label>
+                <input
+                  type="text"
+                  value={headerData.namaPasien}
+                  onChange={(e) => setHeaderData({ ...headerData, namaPasien: e.target.value })}
+                  placeholder="Contoh: Subjek-01"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck="false"
+                  maxLength={60}
+                  className="w-full px-3 py-2 text-base sm:text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-blue-900 font-medium"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  No. Resep / RM
+                </label>
+                <input
+                  type="text"
+                  value={headerData.noResep}
+                  onChange={(e) => setHeaderData({ ...headerData, noResep: e.target.value })}
+                  placeholder="Contoh: R/042"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck="false"
+                  maxLength={30}
+                  className="w-full px-3 py-2 text-base sm:text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-blue-900 font-medium"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Tanggal
+                </label>
+                <input
+                  type="text"
+                  value={headerData.tanggal}
+                  onChange={(e) => setHeaderData({ ...headerData, tanggal: e.target.value })}
+                  placeholder="DD/MM/YYYY"
+                  autoComplete="off"
+                  className="w-full px-3 py-2 text-base sm:text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-blue-900 font-medium"
+                />
+              </div>
             </div>
           </div>
 
-          <div className="flex justify-center p-3 bg-slate-950 rounded border border-slate-800 overflow-x-auto">
-            <canvas
-              ref={canvasRef}
-              width={calibration.printer?.lebarCanvas || 384}
-              height={calibration.printer?.tinggiCanvas || 240}
-              className="block max-w-full h-auto bg-white border border-slate-300 shadow-sm"
-            />
-          </div>
-          <p className="text-[11px] text-slate-500 text-center">
-            {isMonochromePreview
-              ? `Simulasi monokrom titik bakar thermal (Threshold: ${calibration.printer?.thresholdMonokrom || 140})`
-              : 'Rendering canvas layout normal'}
-          </p>
-        </div>
+          {/* DAFTAR OBAT DALAM KERTAS AKTIF */}
+          {labelMedicines.length > 0 && (
+            <div className="bg-blue-50/70 p-3.5 rounded-xl border border-blue-200 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-blue-950 flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-blue-900" />
+                  Daftar Obat pada Kertas Ini ({labelMedicines.length} Obat)
+                </span>
+                <span className="text-[11px] text-blue-800">
+                  Dicetak bersambung dalam 1 etiket
+                </span>
+              </div>
 
-        {/* Panel Antrean Cetak */}
-        <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-xs space-y-3">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-            <div className="flex items-center gap-2">
-              <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                Antrean Cetak
-              </h3>
-              <span className="text-xs font-bold bg-blue-100 text-blue-900 px-2 py-0.2 rounded-full">
-                {queue.length} stiker
-              </span>
-            </div>
-            {queue.length > 0 && (
-              <button
-                type="button"
-                onClick={clearQueue}
-                className="text-[11px] text-rose-600 hover:underline flex items-center gap-1"
-              >
-                <Trash2 className="w-3 h-3" />
-                Kosongkan
-              </button>
-            )}
-          </div>
-
-          {queue.length === 0 ? (
-            <div className="py-6 text-center text-slate-400 text-xs border border-dashed border-slate-200 rounded">
-              Antrean cetak kosong.
-              <br />
-              Isi data etiket lalu tekan <strong className="text-slate-700">Ctrl + Enter</strong>.
-            </div>
-          ) : (
-            <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-              {queue.map((item, idx) => {
-                const labelData = item.data || item.values || {};
-                const meds = labelData.medicines || [labelData];
-                const patientName = labelData.header?.namaPasien;
-
-                return (
+              <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                {labelMedicines.map((item, idx) => (
                   <div
-                    key={item.id}
-                    className="p-2.5 bg-slate-50 border border-slate-200 rounded flex items-center justify-between text-xs"
+                    key={idx}
+                    className="bg-white p-2.5 rounded-lg border border-blue-200 flex items-center justify-between text-xs shadow-xs"
                   >
                     <div className="flex-1 min-w-0 pr-2">
-                      <p className="font-bold text-slate-900 truncate">
-                        #{idx + 1}. {patientName ? `Pasien: ${patientName}` : meds[0]?.namaObat || 'Etiket'}
-                        {meds.length > 1 && (
-                          <span className="ml-1.5 text-[10px] bg-blue-100 text-blue-900 font-semibold px-1.5 py-0.2 rounded">
-                            {meds.length} Obat
-                          </span>
-                        )}
-                      </p>
-                      <p className="text-[11px] text-slate-500 truncate">
-                        {meds.map((m) => m.namaObat).filter(Boolean).join(', ')}
-                      </p>
-                    </div>
-
-                    {/* Pengatur Salinan */}
-                    <div className="flex items-center space-x-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => updateCopies(item.id, -1)}
-                        className="w-5 h-5 rounded bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 font-bold flex items-center justify-center text-xs"
-                      >
-                        -
-                      </button>
-                      <span className="w-6 text-center font-bold font-mono text-slate-800">
-                        {item.copies}
+                      <span className="font-bold text-slate-900 block truncate">
+                        {idx + 1}. {item.namaObat} {item.jenisSediaan ? `(${item.jenisSediaan})` : ''}
                       </span>
+                      <span className="text-[11px] text-slate-600 block truncate">
+                        {item.aturanPakai} • {item.waktuMinum} {item.catatan ? `• ${item.catatan}` : ''}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
-                        onClick={() => updateCopies(item.id, 1)}
-                        className="w-5 h-5 rounded bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 font-bold flex items-center justify-center text-xs"
+                        onClick={() => handleEditDrugInPaper(item, idx)}
+                        className="p-1 text-blue-700 hover:bg-blue-50 rounded"
                       >
-                        +
+                        <Edit3 className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
-                        onClick={() => removeFromQueue(item.id)}
-                        className="ml-2 text-slate-400 hover:text-rose-600 p-0.5 rounded"
-                        title="Hapus dari antrean"
+                        onClick={() => handleRemoveDrugFromPaper(idx)}
+                        className="p-1 text-slate-400 hover:text-rose-600 rounded"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* FORM PENCARIAN & INPUT OBAT */}
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+              <h2 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
+                <Search className="w-3.5 h-3.5 text-blue-900" />
+                {editingIndex >= 0
+                  ? `Edit Obat #${editingIndex + 1}`
+                  : labelMedicines.length > 0
+                  ? `Tambah Obat #${labelMedicines.length + 1} ke Kertas Ini`
+                  : 'Rincian Obat & Dosis'}
+              </h2>
+              {editingIndex >= 0 && (
+                <button
+                  type="button"
+                  onClick={clearCurrentDrugForm}
+                  className="text-[11px] text-rose-600 hover:underline"
+                >
+                  Batal Edit
+                </button>
+              )}
+            </div>
+
+            {/* Autocomplete Pencarian */}
+            <div className="relative">
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Cari Master Obat
+              </label>
+              <div className="relative">
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setShowSuggestions(true);
+                    setHighlightedIndex(-1);
+                  }}
+                  onFocus={() => {
+                    if (searchQuery.trim()) setShowSuggestions(true);
+                  }}
+                  placeholder="Ketik nama obat..."
+                  autoComplete="off"
+                  className="w-full pl-8 pr-3 py-2 text-base sm:text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-blue-900 font-medium"
+                />
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-3 sm:top-2.5" />
+              </div>
+
+              {showSuggestions && filteredMedicines.length > 0 && (
+                <div className="absolute left-0 right-0 top-[64px] z-30 bg-white border border-slate-300 rounded-lg shadow-lg max-h-52 overflow-y-auto divide-y divide-slate-100">
+                  {filteredMedicines.map((med, idx) => (
+                    <div
+                      key={med.id || idx}
+                      onClick={() => selectMedicineFromAutocomplete(med)}
+                      className="px-3 py-2 cursor-pointer text-xs hover:bg-blue-50 flex items-center justify-between"
+                    >
+                      <div>
+                        <span className="font-bold text-slate-900 block">{med.namaObat}</span>
+                        <span className="text-[11px] text-slate-500">
+                          {med.jenisSediaan} • {med.aturanPakai}
+                        </span>
+                      </div>
+                      <span className="text-[10px] text-blue-900 font-bold">Pilih</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Field Dinamis Form Obat */}
+            <div className="space-y-3 pt-1">
+              {fieldSchema.map((field) => {
+                const value = currentDrugForm[field.key] || '';
+                return (
+                  <div key={field.key} className="space-y-1">
+                    <label className="block text-[11px] font-semibold text-slate-700">
+                      {field.label}
+                      {field.required && <span className="text-rose-500 ml-1">*</span>}
+                    </label>
+
+                    <input
+                      type="text"
+                      value={value}
+                      onChange={(e) => handleDrugFieldChange(field.key, e.target.value)}
+                      placeholder={field.placeholder || `Masukkan ${field.label}...`}
+                      autoComplete="off"
+                      className="w-full px-3 py-2 text-base sm:text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-900 font-medium"
+                    />
+
+                    {field.quickOptions && field.quickOptions.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-1">
+                        {field.quickOptions.map((opt) => {
+                          const isSelected = value === opt;
+                          return (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() => handleDrugFieldChange(field.key, opt)}
+                              className={`px-2.5 py-1 text-xs rounded-lg border transition min-h-[32px] ${
+                                isSelected
+                                  ? 'bg-blue-900 text-white border-blue-900 font-semibold'
+                                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                              }`}
+                            >
+                              {opt}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
-          )}
 
-          {/* 3 Tombol Aksi Utama */}
-          <div className="pt-2 space-y-2">
-            <button
-              type="button"
-              disabled={queue.length === 0 || isPrinting}
-              onClick={handlePrintBluetooth}
-              className={`w-full py-2.5 px-3 rounded text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition ${
-                queue.length > 0 && !isPrinting
-                  ? 'bg-blue-900 hover:bg-blue-800 active:bg-blue-950 text-white shadow-xs'
-                  : 'bg-slate-200 text-slate-400 cursor-not-allowed'
-              }`}
-            >
-              <Bluetooth className="w-4 h-4" />
-              <span>Cetak via Bluetooth (BLE Phomemo T02)</span>
-            </button>
-
-            <div className="grid grid-cols-2 gap-2">
+            {/* Tombol Aksi Form */}
+            <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
               <button
                 type="button"
-                disabled={queue.length === 0 || isPrinting}
-                onClick={handlePrintSerial}
-                className={`py-2 px-2.5 rounded text-xs font-bold flex items-center justify-center gap-1.5 transition border ${
-                  queue.length > 0 && !isPrinting
-                    ? 'bg-slate-900 hover:bg-slate-800 text-white border-slate-900'
-                    : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                }`}
+                onClick={handleSaveDrugToCurrentPaper}
+                className="bg-white hover:bg-slate-50 text-blue-900 border border-blue-900 px-3.5 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 min-h-[40px] transition"
               >
-                <Cable className="w-3.5 h-3.5" />
-                <span>Cetak COM Port</span>
+                <Plus className="w-3.5 h-3.5" />
+                <span>
+                  {editingIndex >= 0
+                    ? 'Simpan Perubahan Obat'
+                    : '+ Tambah Obat ke Kertas Ini'}
+                </span>
               </button>
 
               <button
                 type="button"
-                disabled={queue.length === 0 || isPrinting}
-                onClick={handleDownloadBatchPng}
-                className={`py-2 px-2.5 rounded text-xs font-bold flex items-center justify-center gap-1.5 transition border ${
-                  queue.length > 0 && !isPrinting
-                    ? 'bg-white hover:bg-slate-50 text-slate-800 border-slate-300'
-                    : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                }`}
+                onClick={addCompletedPaperToQueue}
+                className="bg-slate-900 hover:bg-slate-800 text-white px-5 py-2.5 rounded-lg text-xs sm:text-sm font-bold shadow-xs flex items-center justify-center gap-2 min-h-[44px] transition"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>Unduh PNG Strip</span>
+                <span>Simpan Stiker ke Antrean</span>
+                <kbd className="hidden sm:inline px-1.5 py-0.5 text-[10px] bg-slate-800 border border-slate-700 rounded font-mono text-slate-300">
+                  Ctrl + Enter
+                </kbd>
               </button>
             </div>
           </div>
         </div>
 
-        {/* Konsol Mini Driver Status */}
-        <div className="bg-slate-950 text-slate-200 p-3 rounded border border-slate-800 font-mono text-[11px] space-y-2">
-          <div className="flex items-center justify-between text-slate-400 border-b border-slate-800 pb-1">
-            <span className="flex items-center gap-1.5 font-bold text-slate-300">
-              <span className={`w-1.5 h-1.5 rounded-full ${isPrinting ? 'bg-amber-400' : 'bg-blue-400'}`}></span>
-              Log Konsol Driver Printer
-            </span>
-            <button
-              type="button"
-              onClick={() => setStatusLogs([])}
-              className="hover:text-slate-200 text-[10px]"
-            >
-              Clear
-            </button>
-          </div>
+        {/* KOLOM KANAN: PRATINJAU & ANTREAN CETAK */}
+        <div className="lg:col-span-5 space-y-4">
+          {/* PRATINJAU CANVAS (Collapsible di Mobile) */}
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
+                <Eye className="w-3.5 h-3.5 text-blue-900" />
+                Pratinjau Stiker ({currentActiveLabel.medicines.length} Obat)
+              </h3>
 
-          {isPrinting && (
-            <div className="space-y-1">
-              <div className="flex justify-between text-[10px] text-slate-400">
-                <span>Pengiriman data raster...</span>
-                <span>{printProgress}%</span>
-              </div>
-              <div className="w-full bg-slate-800 h-1 rounded overflow-hidden">
-                <div
-                  className="bg-blue-500 h-full transition-all duration-150"
-                  style={{ width: `${printProgress}%` }}
-                ></div>
+              <div className="flex items-center space-x-1">
+                <button
+                  type="button"
+                  onClick={() => setIsMonochromePreview(!isMonochromePreview)}
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold border transition ${
+                    isMonochromePreview
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200'
+                  }`}
+                >
+                  {isMonochromePreview ? '1-Bit Monokrom' : 'Normal'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsPreviewOpen(!isPreviewOpen)}
+                  className="lg:hidden p-1 text-slate-500 hover:text-slate-900"
+                >
+                  {isPreviewOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                </button>
               </div>
             </div>
-          )}
 
-          <div className="h-24 overflow-y-auto space-y-1 pr-1">
-            {statusLogs.map((log, index) => {
-              let colorClass = 'text-slate-300';
-              if (log.level === 'warn') colorClass = 'text-amber-400';
-              if (log.level === 'error') colorClass = 'text-rose-400 font-bold';
-              if (log.level === 'success') colorClass = 'text-blue-300 font-semibold';
-              return (
-                <div key={index} className="leading-tight flex items-start gap-1">
-                  <span className="text-slate-500 shrink-0">[{log.time}]</span>
-                  <span className={colorClass}>{log.text}</span>
+            <div className={`${isPreviewOpen ? 'block' : 'hidden lg:block'}`}>
+              <div className="flex justify-center p-3 bg-slate-950 rounded-lg border border-slate-800 overflow-x-auto">
+                <canvas
+                  ref={canvasRef}
+                  width={calibration.printer?.lebarCanvas || 384}
+                  height={calibration.printer?.tinggiCanvas || 240}
+                  className="block max-w-full h-auto bg-white border border-slate-300 shadow-sm"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* PANEL ANTREAN CETAK & HARDWARE CHECKPOINT */}
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+              <div className="flex items-center gap-2">
+                <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+                  Antrean Cetak
+                </h3>
+                <span className="text-xs font-bold bg-blue-100 text-blue-900 px-2.5 py-0.5 rounded-full">
+                  {doneCount}/{queue.length} Selesai
+                </span>
+              </div>
+
+              <div className="flex items-center space-x-2">
+                {queue.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearQueue}
+                    className="text-[11px] text-rose-600 hover:underline flex items-center gap-0.5"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    Kosongkan
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Virtual Roll Odometry Meter */}
+            {queue.length > 0 && (
+              <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs space-y-1">
+                <div className="flex justify-between font-medium text-slate-600 text-[11px]">
+                  <span>Estimasi Panjang Kertas:</span>
+                  <span className="font-bold text-slate-900">
+                    ~{Math.round((queue.length * 35) / 100) / 10} Meter ({queue.length} etiket)
+                  </span>
                 </div>
-              );
-            })}
-            <div ref={logsEndRef} />
+                {queue.length > 40 && (
+                  <div className="text-[10px] text-amber-700 bg-amber-50 p-1.5 rounded border border-amber-200 flex items-start gap-1">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>
+                      1 roll kertas thermal biasanya hanya muat ~40–50 etiket. Siapkan roll cadangan dan sambungkan printer ke charger USB.
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Daftar Antrean dengan Checkpoint Status */}
+            {queue.length === 0 ? (
+              <div className="py-8 text-center text-slate-400 text-xs border border-dashed border-slate-200 rounded-xl space-y-1">
+                <p>Antrean cetak kosong.</p>
+                <p className="text-[11px] text-slate-500">
+                  Gunakan form atau klik <strong>Impor Excel/CSV</strong> untuk memuat data.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-56 overflow-y-auto pr-1 divide-y divide-slate-100">
+                {queue.map((item, idx) => {
+                  const labelData = item.data || item.values || {};
+                  const meds = labelData.medicines || [labelData];
+                  const patientName = labelData.header?.namaPasien;
+                  const isDone = item.status === 'done';
+                  const isPrintingThis = idx === activePrintingIndex && isPrinting;
+
+                  return (
+                    <div
+                      key={item.id}
+                      className={`pt-2 p-2 rounded-lg flex items-center justify-between text-xs transition ${
+                        isDone
+                          ? 'bg-emerald-50/70 border border-emerald-200 opacity-80'
+                          : isPrintingThis
+                          ? 'bg-blue-50 border border-blue-300 ring-2 ring-blue-400/20'
+                          : 'bg-slate-50 border border-slate-200'
+                      }`}
+                    >
+                      <div className="flex-1 min-w-0 pr-2">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              isDone
+                                ? 'bg-emerald-500'
+                                : isPrintingThis
+                                ? 'bg-blue-500 animate-ping'
+                                : 'bg-slate-300'
+                            }`}
+                          />
+                          <p className="font-bold text-slate-900 truncate">
+                            #{idx + 1}. {patientName ? `Pasien: ${patientName}` : meds[0]?.namaObat || 'Etiket'}
+                          </p>
+                        </div>
+                        <p className="text-[11px] text-slate-500 truncate pl-3.5">
+                          {meds.map((m) => m.namaObat).filter(Boolean).join(', ')}
+                        </p>
+                      </div>
+
+                      {/* Kontrol Kopi & Hapus */}
+                      <div className="flex items-center space-x-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isPrinting}
+                          onClick={() => updateCopies(item.id, -1)}
+                          className="w-5 h-5 rounded bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 font-bold flex items-center justify-center text-xs"
+                        >
+                          -
+                        </button>
+                        <span className="w-5 text-center font-bold font-mono text-slate-800 text-xs">
+                          {item.copies}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={isPrinting}
+                          onClick={() => updateCopies(item.id, 1)}
+                          className="w-5 h-5 rounded bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 font-bold flex items-center justify-center text-xs"
+                        >
+                          +
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isPrinting}
+                          onClick={() => removeFromQueue(item.id)}
+                          className="ml-1 text-slate-400 hover:text-rose-600 p-0.5 rounded"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* TOMBOL AKSI CETAK STAGGERED BLE DENGAN RESUME */}
+            <div className="pt-2 space-y-2">
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={queue.length === 0 || (isPrinting && !isPaused)}
+                  onClick={handlePrintBluetoothStaggered}
+                  className={`flex-1 py-3 px-4 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition min-h-[46px] ${
+                    queue.length > 0 && !isPrinting
+                      ? 'bg-blue-900 hover:bg-blue-800 text-white shadow-xs'
+                      : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                  }`}
+                >
+                  <Bluetooth className="w-4 h-4" />
+                  <span>
+                    {isPaused
+                      ? `Lanjutkan Sisa Antrean (${pendingCount} Stiker)`
+                      : `Cetak Bluetooth (Staggered Safe Loop)`}
+                  </span>
+                </button>
+
+                {isPrinting && (
+                  <button
+                    type="button"
+                    onClick={handlePausePrint}
+                    className="px-4 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition"
+                    title="Jeda untuk ganti roll kertas"
+                  >
+                    <Pause className="w-4 h-4" />
+                    <span>Jeda</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={queue.length === 0 || isPrinting}
+                  onClick={handlePrintSerial}
+                  className={`py-2.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 border transition ${
+                    queue.length > 0 && !isPrinting
+                      ? 'bg-slate-900 hover:bg-slate-800 text-white border-slate-900'
+                      : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                  }`}
+                >
+                  <Cable className="w-3.5 h-3.5" />
+                  <span>Cetak COM Port</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={queue.length === 0 || isPrinting}
+                  onClick={handleDownloadBatchPng}
+                  className={`py-2.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 border transition ${
+                    queue.length > 0 && !isPrinting
+                      ? 'bg-white hover:bg-slate-50 text-slate-800 border-slate-300'
+                      : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                  }`}
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Unduh PNG Strip</span>
+                </button>
+              </div>
+
+              {/* Tombol Purge Sesi Penelitian */}
+              <div className="pt-2 text-center">
+                <button
+                  type="button"
+                  onClick={handlePurgeSession}
+                  className="text-[11px] text-slate-500 hover:text-rose-600 flex items-center justify-center gap-1 mx-auto"
+                >
+                  <ShieldAlert className="w-3 h-3" />
+                  <span>Selesai Sesi Penelitian (Bersihkan Privasi Pasien)</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* KONSOL MINI DRIVER LOG */}
+          <div className="bg-slate-950 text-slate-200 p-3 rounded-xl border border-slate-800 font-mono text-[11px] space-y-2">
+            <div className="flex items-center justify-between text-slate-400 border-b border-slate-800 pb-1">
+              <span className="flex items-center gap-1.5 font-bold text-slate-300">
+                <span className={`w-1.5 h-1.5 rounded-full ${isPrinting ? 'bg-amber-400 animate-ping' : 'bg-blue-400'}`} />
+                Log Driver Phomemo T02
+              </span>
+              <button
+                type="button"
+                onClick={() => setStatusLogs([])}
+                className="hover:text-slate-200 text-[10px]"
+              >
+                Clear
+              </button>
+            </div>
+
+            {isPrinting && (
+              <div className="space-y-1">
+                <div className="flex justify-between text-[10px] text-slate-400">
+                  <span>Mencetak etiket...</span>
+                  <span>{printProgress}%</span>
+                </div>
+                <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
+                  <div
+                    className="bg-blue-500 h-full transition-all duration-150"
+                    style={{ width: `${printProgress}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="h-20 overflow-y-auto space-y-1 pr-1">
+              {statusLogs.map((log, index) => {
+                let colorClass = 'text-slate-300';
+                if (log.level === 'warn') colorClass = 'text-amber-400';
+                if (log.level === 'error') colorClass = 'text-rose-400 font-bold';
+                if (log.level === 'success') colorClass = 'text-emerald-400 font-semibold';
+                return (
+                  <div key={index} className="leading-tight flex items-start gap-1">
+                    <span className="text-slate-500 shrink-0">[{log.time}]</span>
+                    <span className={colorClass}>{log.text}</span>
+                  </div>
+                );
+              })}
+              <div ref={logsEndRef} />
+            </div>
           </div>
         </div>
       </div>
+
+      {/* STICKY MOBILE BOTTOM ACTION DOCK (Khusus Tampilan HP) */}
+      <div className="fixed bottom-0 left-0 right-0 z-30 lg:hidden bg-slate-950/95 backdrop-blur-md border-t border-slate-800 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-2xl flex items-center justify-between gap-3">
+        <div className="flex flex-col">
+          <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400">
+            Antrean Kiara
+          </span>
+          <span className="text-sm font-extrabold text-white">
+            {doneCount}/{queue.length} Stiker
+          </span>
+        </div>
+
+        <div className="flex items-center space-x-2">
+          {queue.length > 0 && !isPrinting && (
+            <button
+              type="button"
+              onClick={handlePrintBluetoothStaggered}
+              className="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-md min-h-[40px]"
+            >
+              <Bluetooth className="w-3.5 h-3.5" />
+              <span>{isPaused ? 'Resume' : 'Cetak BLE'}</span>
+            </button>
+          )}
+
+          {isPrinting && (
+            <button
+              type="button"
+              onClick={handlePausePrint}
+              className="bg-amber-500 text-white px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 min-h-[40px]"
+            >
+              <Pause className="w-3.5 h-3.5" />
+              <span>Jeda</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={addCompletedPaperToQueue}
+            className="bg-white text-slate-950 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1 min-h-[40px]"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Simpan</span>
+          </button>
+        </div>
+      </div>
+
+      {/* MODAL IMPOR PASIEN SPREADSHEET */}
+      <BatchPatientModal
+        isOpen={isBatchModalOpen}
+        onClose={() => setIsBatchModalOpen(false)}
+        onImportToQueue={handleImportBatch}
+      />
+
+      {/* MODAL LOGBOOK RISET PENELITIAN */}
+      <ResearchLogbookModal
+        isOpen={isLogbookModalOpen}
+        onClose={() => setIsLogbookModalOpen(false)}
+      />
     </div>
   );
 }

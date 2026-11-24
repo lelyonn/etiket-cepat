@@ -1,0 +1,501 @@
+# WebEtiket Technical Architecture & UX Foundation
+# Dokumen Spesifikasi Desain Sistem & CSS Tokens
+# Disusun oleh: webetiket-ux-architect
+# Versi: 1.0.0
+# Target Stack: React 18, Vite, Tailwind CSS 3.4, Lucide React, IndexedDB (PWA)
+
+================================================================================
+1. PRINSIP DESAIN & TUJUAN UX
+================================================================================
+WebEtiket adalah Progressive Web Application (PWA) e-tiket cepat dengan alur:
+1. Pemesanan Tiket (Order / Issue Ticket).
+2. Tiket Saya & Tampilan QR Pass (Digital Ticket Card & High-Contrast QR Code).
+3. Pemindai Tiket (Scanner HUD / Verifikasi Lapangan).
+4. Riwayat & Manajemen Status Tiket (Valid, Digunakan, Dibatalkan).
+
+Prinsip Utama:
+- Mobile-First: Prioritas utama adalah kenyamanan layar genggam (320px - 480px) untuk pemindaian lapangan.
+- High-Contrast QR Surface: Area render QR code wajib memiliki kontras absolut bebas distorsi warna tema agar mudah dibaca barcode/camera scanner.
+- Offline-First Visual Cues: Indikator sinkronisasi data IndexedDB yang jelas saat perangkat kehilangan sinyal.
+- Theme Consistency: Dukungan penuh mode Terang (Light), Gelap (Dark), dan Sistem (System) tanpa flicker saat render awal.
+- Aksesibilitas WCAG 2.1 AA: Touch target minimum 44x44px dan rasio kontras teks minimal 4.5:1.
+
+================================================================================
+2. 🏗️ ARSITEKTUR CSS & DESIGN TOKENS
+================================================================================
+
+Berikut adalah spesifikasi token desain CSS Custom Properties yang diintegrasikan ke Tailwind CSS.
+
+### 2.1 Token CSS Variables (`:root` dan `[data-theme="dark"]`)
+
+```css
+:root {
+  /* Surface & Backgrounds (Light Theme) */
+  --bg-app: #f8fafc;           /* Slate 50: Latar aplikasi utama */
+  --bg-surface: #ffffff;       /* Pure White: Permukaan kartu & panel */
+  --bg-secondary: #f1f5f9;     /* Slate 100: Input, panel sekunder, header table */
+  --bg-elevated: #ffffff;      /* Modal, popover, flyout */
+  --bg-accent: #eff6ff;        /* Blue 50: Background highlight aktif */
+
+  /* Text & Foreground */
+  --text-primary: #0f172a;     /* Slate 900: Judul & teks utama */
+  --text-secondary: #475569;   /* Slate 600: Teks pendukung & label form */
+  --text-muted: #94a3b8;       /* Slate 400: Placeholder & teks non-aktif */
+  --text-inverse: #ffffff;     /* Teks di atas warna primer pekat */
+
+  /* Borders & Dividers */
+  --border-color: #e2e8f0;     /* Slate 200: Garis batas kartu & input */
+  --border-hover: #cbd5e1;     /* Slate 300: Hover border */
+  --border-focus: #3b82f6;     /* Blue 500: Focus ring border */
+
+  /* Brand Colors (WebEtiket Identity) */
+  --brand-50: #eff6ff;
+  --brand-100: #dbeafe;
+  --brand-500: #3b82f6;
+  --brand-600: #2563eb;        /* Warna primer tombol aksi utama */
+  --brand-700: #1d4ed8;        /* Hover state primer */
+
+  /* Semantic & Status Colors */
+  --status-valid-bg: #dcfce7;
+  --status-valid-text: #166534;
+  --status-valid-border: #86efac;
+
+  --status-used-bg: #fee2e2;
+  --status-used-text: #991b1b;
+  --status-used-border: #fca5a5;
+
+  --status-pending-bg: #fef3c7;
+  --status-pending-text: #92400e;
+  --status-pending-border: #fcd34d;
+
+  --status-offline-bg: #e0f2fe;
+  --status-offline-text: #075985;
+  --status-offline-border: #7dd3fc;
+
+  /* QR Code Specialized Zone (Selalu Terang untuk Daya Baca Scanner) */
+  --qr-surface: #ffffff;
+  --qr-foreground: #000000;
+  --qr-border: #cbd5e1;
+
+  /* Typography Scale */
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --text-xs: 0.75rem;    /* 12px - Line height: 1.0rem */
+  --text-sm: 0.875rem;   /* 14px - Line height: 1.25rem */
+  --text-base: 1rem;     /* 16px - Line height: 1.5rem */
+  --text-lg: 1.125rem;   /* 18px - Line height: 1.75rem */
+  --text-xl: 1.25rem;    /* 20px - Line height: 1.75rem */
+  --text-2xl: 1.5rem;    /* 24px - Line height: 2.0rem */
+  --text-3xl: 1.875rem;  /* 30px - Line height: 2.25rem */
+
+  /* Spacing Scale (Grid 4px) */
+  --space-0-5: 0.125rem; /* 2px */
+  --space-1: 0.25rem;    /* 4px */
+  --space-2: 0.5rem;     /* 8px */
+  --space-3: 0.75rem;    /* 12px */
+  --space-4: 1rem;       /* 16px */
+  --space-5: 1.25rem;    /* 20px */
+  --space-6: 1.5rem;     /* 24px */
+  --space-8: 2rem;       /* 32px */
+  --space-10: 2.5rem;    /* 40px */
+  --space-12: 3rem;      /* 48px */
+  --space-16: 4rem;      /* 64px */
+
+  /* Radius System */
+  --radius-sm: 0.25rem;  /* 4px */
+  --radius-md: 0.5rem;   /* 8px - Default button & input */
+  --radius-lg: 0.75rem;  /* 12px - Card container */
+  --radius-xl: 1rem;     /* 16px - Modal dialog */
+  --radius-full: 9999px; /* Badge pill & circular buttons */
+
+  /* Shadow Elevation */
+  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+  --shadow-ticket: 0 8px 24px -4px rgba(15, 23, 42, 0.08);
+
+  /* Layout Containers */
+  --container-max: 1200px;
+  --header-height: 64px;
+  --bottom-nav-height: 60px;
+}
+
+/* Dark Theme Overrides */
+[data-theme="dark"] {
+  --bg-app: #090d16;           /* Hitam biru pekat untuk hemat daya & OLED */
+  --bg-surface: #111827;       /* Gray 900: Permukaan kartu utama */
+  --bg-secondary: #1e293b;     /* Slate 800: Elemen form & background badge */
+  --bg-elevated: #1e293b;      /* Slate 800: Modal & flyout */
+  --bg-accent: #1e3a8a33;      /* Blue 900 dengan transparansi */
+
+  --text-primary: #f8fafc;     /* Slate 50: Teks judul */
+  --text-secondary: #cbd5e1;   /* Slate 300: Teks keterangan */
+  --text-muted: #64748b;       /* Slate 500: Non-aktif */
+  --text-inverse: #0f172a;
+
+  --border-color: #334155;     /* Slate 700 */
+  --border-hover: #475569;     /* Slate 600 */
+  --border-focus: #60a5fa;     /* Blue 400 */
+
+  --brand-50: #1e3a8a22;
+  --brand-100: #1e3a8a55;
+  --brand-500: #3b82f6;
+  --brand-600: #2563eb;
+  --brand-700: #3b82f6;
+
+  --status-valid-bg: #064e3b;
+  --status-valid-text: #a7f3d0;
+  --status-valid-border: #047857;
+
+  --status-used-bg: #7f1d1d;
+  --status-used-text: #fecaca;
+  --status-used-border: #b91c1c;
+
+  --status-pending-bg: #78350f;
+  --status-pending-text: #fde68a;
+  --status-pending-border: #b45309;
+
+  --status-offline-bg: #0c4a6e;
+  --status-offline-text: #bae6fd;
+  --status-offline-border: #0369a1;
+
+  /* Catatan: Area QR code tetap mempertahankan kontras tinggi */
+  --qr-surface: #ffffff;
+  --qr-foreground: #000000;
+  --qr-border: #94a3b8;
+
+  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.4);
+  --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.5), 0 2px 4px -2px rgb(0 0 0 / 0.4);
+  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.6), 0 4px 6px -4px rgb(0 0 0 / 0.5);
+  --shadow-ticket: 0 8px 24px -4px rgba(0, 0, 0, 0.4);
+}
+
+/* System Preference Automatic Dark Media Query */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg-app: #090d16;
+    --bg-surface: #111827;
+    --bg-secondary: #1e293b;
+    --bg-elevated: #1e293b;
+    --bg-accent: #1e3a8a33;
+
+    --text-primary: #f8fafc;
+    --text-secondary: #cbd5e1;
+    --text-muted: #64748b;
+    --text-inverse: #0f172a;
+
+    --border-color: #334155;
+    --border-hover: #475569;
+    --border-focus: #60a5fa;
+
+    --brand-50: #1e3a8a22;
+    --brand-100: #1e3a8a55;
+    --brand-500: #3b82f6;
+    --brand-600: #2563eb;
+    --brand-700: #3b82f6;
+
+    --status-valid-bg: #064e3b;
+    --status-valid-text: #a7f3d0;
+    --status-valid-border: #047857;
+
+    --status-used-bg: #7f1d1d;
+    --status-used-text: #fecaca;
+    --status-used-border: #b91c1c;
+
+    --status-pending-bg: #78350f;
+    --status-pending-text: #fde68a;
+    --status-pending-border: #b45309;
+
+    --status-offline-bg: #0c4a6e;
+    --status-offline-text: #bae6fd;
+    --status-offline-border: #0369a1;
+
+    --qr-surface: #ffffff;
+    --qr-foreground: #000000;
+    --qr-border: #94a3b8;
+
+    --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.4);
+    --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.5);
+    --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.6);
+    --shadow-ticket: 0 8px 24px -4px rgba(0, 0, 0, 0.4);
+  }
+}
+```
+
+### 2.2 Integrasi Konfigurasi Tailwind (`tailwind.config.js`)
+Frontend developer dapat menggunakan kelas Tailwind alami yang terhubung ke variabel:
+```javascript
+module.exports = {
+  darkMode: ['class', '[data-theme="dark"]'],
+  theme: {
+    extend: {
+      colors: {
+        app: 'var(--bg-app)',
+        surface: 'var(--bg-surface)',
+        secondary: 'var(--bg-secondary)',
+        elevated: 'var(--bg-elevated)',
+        border: 'var(--border-color)',
+        brand: {
+          50: 'var(--brand-50)',
+          100: 'var(--brand-100)',
+          500: 'var(--brand-500)',
+          600: 'var(--brand-600)',
+          700: 'var(--brand-700)'
+        },
+        status: {
+          valid: 'var(--status-valid-text)',
+          'valid-bg': 'var(--status-valid-bg)',
+          used: 'var(--status-used-text)',
+          'used-bg': 'var(--status-used-bg)',
+          pending: 'var(--status-pending-text)',
+          'pending-bg': 'var(--status-pending-bg)',
+          offline: 'var(--status-offline-text)',
+          'offline-bg': 'var(--status-offline-bg)'
+        }
+      }
+    }
+  }
+}
+```
+
+================================================================================
+3. 📐 KERANGKA TATA LETAK (LAYOUT FRAMEWORK)
+================================================================================
+
+### 3.1 Struktur Breakpoint Responsif
+1. Mobile Base (< 640px): Layout single-column, navigasi tab bar menempel di dasar layar (bottom bar) untuk jangkauan jempol satu tangan.
+2. Tablet (640px - 1023px): Navigasi berpindah ke top header bar, grid tiket 2 kolom.
+3. Desktop (>= 1024px): Max-width container 1200px terpusat, grid tiket 3 kolom, scanner dan panel detail dapat berdampingan (split-screen mode).
+
+### 3.2 Pola Layout Utama
+
+```markdown
++-----------------------------------------------------------------------+
+|  HEADER APP: Logo WebEtiket | Status Offline Badge | Theme Toggle (3) |
++-----------------------------------------------------------------------+
+|  TAB NAVIGATION: [Pesan Tiket] [Tiket Saya] [Scanner QR] [Riwayat]    |
++-----------------------------------------------------------------------+
+|                                                                       |
+|  VIEWPORT KONTEN DINAMIS:                                             |
+|                                                                       |
+|  1. Tab Pemesanan:                                                    |
+|     - Formulir pemesanan responsif (Nama, Event, Kategori, Jumlah)    |
+|     - Tombol Bayar / Terbitkan Tiket instan                           |
+|                                                                       |
+|  2. Tab Tiket Saya:                                                   |
+|     - Grid Kartu Tiket digital berbentuk Pass Tiket Fisik             |
+|     - Notch pemotong tiket (ticket notch effect) di kedua sisi        |
+|     - Tombol aksi: "Lihat QR", "Cetak/Unduh", "Validasi"              |
+|                                                                       |
+|  3. Tab Scanner QR:                                                   |
+|     - Viewfinder Kamera persegi dengan panduan garis bidik sudut      |
+|     - Laser sweep animation untuk visual scan aktif                   |
+|     - Input manual kode tiket untuk verifikasi alternatif             |
+|     - Modal hasil verifikasi instan (Lolos: Hijau / Ditolak: Merah)   |
+|                                                                       |
++-----------------------------------------------------------------------+
+|  FOOTER: PWA Service Worker Status • Enkripsi Token • IDB Offline Ready|
++-----------------------------------------------------------------------+
+```
+
+### 3.3 Anatomi Kartu Tiket Digital (Visual Pass Pattern)
+Kartu tiket mengusung metafora karcis fisik modern:
+- Bagian Atas: Nama Event, Kode Unik Tiket (Monospace Font), Kategori Tiket (VIP/Reguler).
+- Bagian Tengah (Garis Sobekan): Garis putus-putus (`border-dashed`) dengan lubang setengah lingkaran di sisi kiri dan kanan.
+- Bagian Bawah: Tanggal, Nama Pemegang, Badge Status Tiket, dan Tombol Tampilkan QR.
+- Modal QR Code: Tampilan QR diperbesar di atas container putih absolut (`--qr-surface`) untuk akurasi pembacaan lensa kamera 100%.
+
+================================================================================
+4. 🎨 STRUKTUR UX & INFORMASI ARSITEKTUR
+================================================================================
+
+### 4.1 Hirarki Visual (Visual Weight Hierarchy)
+- **H1 (Header Title)**: 1.5rem (24px) bold, warna `--text-primary`. Digunakan pada judul halaman dan nama instansi/event.
+- **H2 (Section Heading)**: 1.25rem (20px) semibold, warna `--text-primary`. Digunakan pada judul tab aktif dan modal detail.
+- **H3 (Card Title)**: 1.125rem (18px) medium, warna `--text-primary`. Digunakan pada nama tiket dan kategori.
+- **Monospace Code**: 0.875rem (14px) font-mono bold, warna `--brand-600`. Digunakan pada Token Tiket & ID Tiket.
+- **Body & Label**: 0.875rem (14px) regular, warna `--text-secondary`.
+- **Status Badges**: 0.75rem (12px) font-semibold, padding 4px 10px, radius full.
+  - VALID / AKTIF: Background `--status-valid-bg`, teks `--status-valid-text`.
+  - TELAH DIGUNAKAN: Background `--status-used-bg`, teks `--status-used-text`.
+  - PENDING: Background `--status-pending-bg`, teks `--status-pending-text`.
+  - OFFLINE SYNC: Background `--status-offline-bg`, teks `--status-offline-text`.
+
+### 4.2 Pola Interaksi & State UX
+1. **Penerbitan Tiket Instan**: Form memiliki validasi realtime (HTML5 + feedback teks merah ramah pengguna). Tombol submit menampilkan status loading spinner saat penulisan ke IndexedDB/API.
+2. **Scan Feedback Feedback**:
+   - Audio feedback haptic / beep (opsional via Web Audio API).
+   - Visual banner popup besar: Box hijau mencolok jika tiket "VALID" atau box merah mencolok jika "SUDAH DIGUNAKAN / PALSU".
+3. **Indikator Offline PWA**:
+   - Jika koneksi terputus (`!navigator.onLine`), tampilkan pill badge "Mode Offline (Tersimpan Lokal)" dengan icon wifi-off warna kuning/biru di header.
+   - Tidak ada blocking popup yang mengganggu operasi pemindaian tiket offline.
+4. **Theme Switcher Transition**:
+   - Transisi warna halus `transition: background-color 0.25s ease, color 0.25s ease, border-color 0.25s ease`.
+
+================================================================================
+5. ♿ PANDUAN AKSESIBILITAS & INKLUSIVITAS (WCAG 2.1 AA)
+================================================================================
+- Rasio Kontras Minimum: 4.5:1 untuk teks biasa dan 3:1 untuk tombol kontrol.
+- Ukuran Touch Target: Seluruh tombol interaktif, tab tombol, dan switcher minimal berukuran 44x44px.
+- Focus Indicator: Elemen interaktif wajib memiliki outline fokus yang terlihat jelas saat dinavigasi dengan keyboard: `focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2`.
+- Screen Reader:
+  - Form input wajib memiliki label eksplisit `<label htmlFor="...">`.
+  - Hasil pemindaian scanner wajib menggunakan atribut `aria-live="polite"` dan `role="status"` agar terbaca otomatis oleh screen reader pembaca layar tunanetra.
+  - Elemen dekoratif diberi `aria-hidden="true"`.
+
+================================================================================
+6. 💻 PANDUAN IMPLEMENTASI UNTUK FRONTEND DEVELOPER
+================================================================================
+
+### 6.1 Urutan Prioritas Implementasi
+1. Pasang CSS Custom Properties di `src/index.css` (termasuk deklarasi `:root`, `[data-theme="dark"]`, dan styling dasar).
+2. Tambahkan komponen Theme Toggle di Header (`src/components/ThemeToggle.jsx` atau langsung di `Header.jsx`).
+3. Buat Layout Shell utama (Header terpusat, Navigasi Tab responsif, Container utama).
+4. Buat komponen Tab:
+   - `OrderTab.jsx`: Form pembuatan tiket baru dengan kalkulasi biaya/kategori.
+   - `TicketsTab.jsx`: Daftar kartu tiket dengan QR Modal Viewer.
+   - `ScannerTab.jsx`: Kamera / Simulator Scanner QR dengan viewfinder overlay dan input manual fallback.
+   - `HistoryTab.jsx`: Riwayat verifikasi & filter status.
+5. Hubungkan penyimpanan data dengan `idb-keyval` dan persiapkan integrasi API endpoint sesuai `specs/api-contract.json`.
+
+### 6.2 Kode Komponen Theme Toggle (React + Tailwind)
+```jsx
+import React, { useEffect, useState } from 'react';
+import { Sun, Moon, Monitor } from 'lucide-react';
+
+export default function ThemeToggle() {
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem('webetiket-theme') || 'system';
+    } catch {
+      return 'system';
+    }
+  });
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'system') {
+      root.removeAttribute('data-theme');
+      try { localStorage.removeItem('webetiket-theme'); } catch {}
+    } else {
+      root.setAttribute('data-theme', theme);
+      try { localStorage.setItem('webetiket-theme', theme); } catch {}
+    }
+  }, [theme]);
+
+  return (
+    <div
+      role="radiogroup"
+      aria-label="Pilihan Tema Tampilan"
+      className="inline-flex items-center bg-slate-200 dark:bg-slate-800 p-1 rounded-full border border-slate-300 dark:border-slate-700 text-xs"
+    >
+      <button
+        type="button"
+        role="radio"
+        aria-checked={theme === 'light'}
+        onClick={() => setTheme('light')}
+        className={`flex items-center gap-1 px-2.5 py-1 rounded-full transition-all duration-200 ${
+          theme === 'light'
+            ? 'bg-white text-slate-900 shadow-sm font-semibold'
+            : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+        }`}
+        title="Mode Terang"
+      >
+        <Sun className="w-3.5 h-3.5 text-amber-500" />
+        <span className="hidden sm:inline">Terang</span>
+      </button>
+
+      <button
+        type="button"
+        role="radio"
+        aria-checked={theme === 'dark'}
+        onClick={() => setTheme('dark')}
+        className={`flex items-center gap-1 px-2.5 py-1 rounded-full transition-all duration-200 ${
+          theme === 'dark'
+            ? 'bg-slate-900 text-white shadow-sm font-semibold'
+            : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+        }`}
+        title="Mode Gelap"
+      >
+        <Moon className="w-3.5 h-3.5 text-blue-400" />
+        <span className="hidden sm:inline">Gelap</span>
+      </button>
+
+      <button
+        type="button"
+        role="radio"
+        aria-checked={theme === 'system'}
+        onClick={() => setTheme('system')}
+        className={`flex items-center gap-1 px-2.5 py-1 rounded-full transition-all duration-200 ${
+          theme === 'system'
+            ? 'bg-blue-600 text-white shadow-sm font-semibold'
+            : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+        }`}
+        title="Ikuti Sistem"
+      >
+        <Monitor className="w-3.5 h-3.5" />
+        <span className="hidden sm:inline">Sistem</span>
+      </button>
+    </div>
+  );
+}
+```
+
+### 6.3 Template CSS Viewfinder Scanner (`Scanner Viewport HUD`)
+```css
+/* Scanner Viewfinder Box */
+.scanner-viewport {
+  position: relative;
+  width: 100%;
+  max-width: 320px;
+  aspect-ratio: 1 / 1;
+  margin: 0 auto;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background-color: #000000;
+  box-shadow: var(--shadow-lg);
+}
+
+.scanner-laser {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, #ef4444, #f87171, transparent);
+  box-shadow: 0 0 12px #ef4444;
+  animation: laserSweep 2s ease-in-out infinite;
+}
+
+@keyframes laserSweep {
+  0% { transform: translateY(0); opacity: 0; }
+  20% { opacity: 1; }
+  80% { opacity: 1; }
+  100% { transform: translateY(320px); opacity: 0; }
+}
+
+.scanner-corner-tl,
+.scanner-corner-tr,
+.scanner-corner-bl,
+.scanner-corner-br {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  border-color: #3b82f6;
+  border-style: solid;
+}
+.scanner-corner-tl { top: 12px; left: 12px; border-width: 3px 0 0 3px; border-top-left-radius: 6px; }
+.scanner-corner-tr { top: 12px; right: 12px; border-width: 3px 3px 0 0; border-top-right-radius: 6px; }
+.scanner-corner-bl { bottom: 12px; left: 12px; border-width: 0 0 3px 3px; border-bottom-left-radius: 6px; }
+.scanner-corner-br { bottom: 12px; right: 12px; border-width: 0 3px 3px 0; border-bottom-right-radius: 6px; }
+```
+
+================================================================================
+7. KESIMPULAN & TIKET HANDOFF KE TIM PENGEMBANG
+================================================================================
+- Status Desain Sistem: SELESAI & TERDOKUMENTASI LENGKAP.
+- Handoff Target:
+  1. `webetiket-backend`: Gunakan status enum `['VALID', 'USED', 'PENDING', 'CANCELLED']` sesuai konvensi status badge.
+  2. `webetiket-frontend`: Terapkan variabel warna, struktur layout, dan template `ThemeToggle` ke antarmuka `src/`.
+- File Spesifikasi Tersimpan: `specs/ui-system.txt`

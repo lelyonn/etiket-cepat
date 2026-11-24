@@ -1,7 +1,7 @@
 /**
  * Kerangka Driver Printer Thermal Phomemo T02 / AIMO (ESC/POS Raster)
  * Lebar cetak: 384 dot (48 mm @ 203 DPI)
- * Mendukung Web Bluetooth (BLE) & Web Serial (Bluetooth COM Port Windows)
+ * Mendukung Web Bluetooth (BLE Session & Staggered Printing) & Web Serial (Bluetooth COM Port Windows)
  */
 
 /**
@@ -32,7 +32,6 @@ export function buildEscPosRasterPayload(bitmap, width, height, feedLinesAkhir =
     );
 
     // Header ESC/POS Raster: GS v 0 m xL xH yL yH
-    // 0x1D, 0x76, 0x30, 0x00, xL (48), xH (0), yL (sliceHeight), yH (0)
     const header = new Uint8Array([
       0x1d,
       0x76,
@@ -69,25 +68,19 @@ export function buildEscPosRasterPayload(bitmap, width, height, feedLinesAkhir =
 /**
  * Pembantu jeda waktu (sleep)
  */
-function sleep(ms) {
+export function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**
- * Cetak data raster melalui Web Bluetooth API (BLE)
- *
- * @param {Uint8Array} rasterPayload - Data byte ESC/POS lengkap
- * @param {Object} config - Pengaturan printer (UUID BLE, chunk size, delay)
- * @param {Function} onStatus - Callback untuk status langkah demi langkah
+ * Membuka koneksi sesi Bluetooth BLE tunggal untuk pencetakan berkelanjutan (shared session)
  */
-export async function printViaBluetooth(rasterPayload, config, onStatus = () => {}) {
+export async function openBleSession(config, onStatus = () => {}) {
   const serviceUuid = (config.bleServiceUuid || '0000ff00-0000-1000-8000-00805f9b34fb').toLowerCase();
   const writeCharUuid = (config.bleWriteCharUuid || '0000ff02-0000-1000-8000-00805f9b34fb').toLowerCase();
-  const chunkSize = config.bleChunkSize || 96;
-  const chunkDelay = config.bleChunkDelayMs || 15;
 
   if (!navigator.bluetooth) {
-    const errorMsg = 'Web Bluetooth API tidak didukung pada browser ini. Pastikan menggunakan Google Chrome desktop.';
+    const errorMsg = 'Web Bluetooth API tidak didukung pada browser ini. Pastikan menggunakan Google Chrome.';
     onStatus({ level: 'error', text: errorMsg });
     throw new Error(errorMsg);
   }
@@ -102,88 +95,119 @@ export async function printViaBluetooth(rasterPayload, config, onStatus = () => 
     });
   } catch (err) {
     if (err.name === 'NotFoundError') {
-      onStatus({ level: 'warn', text: 'Pemilihan perangkat Bluetooth dibatalkan pengguna.' });
-      return { success: false, cancelled: true };
+      onStatus({ level: 'warn', text: 'Pemilihan Bluetooth dibatalkan.' });
+      return null;
     }
-    onStatus({ level: 'error', text: `Gagal memilih perangkat: ${err.message}` });
+    onStatus({ level: 'error', text: `Gagal memilih Bluetooth: ${err.message}` });
     throw err;
   }
 
   onStatus({ level: 'info', text: `Terhubung ke "${device.name || 'Printer Thermal'}"...` });
 
-  let server;
+  const server = await device.gatt.connect();
+  let service;
   try {
-    server = await device.gatt.connect();
-    onStatus({ level: 'info', text: 'Mencari GATT Service printer...' });
+    service = await server.getPrimaryService(serviceUuid);
+  } catch {
+    service = await server.getPrimaryService('0000ff00-0000-1000-8000-00805f9b34fb');
+  }
 
-    // Coba temukan service yang cocok
-    let service;
-    try {
-      service = await server.getPrimaryService(serviceUuid);
-    } catch {
-      // Cadangan coba service umum thermal printer
-      service = await server.getPrimaryService('0000ff00-0000-1000-8000-00805f9b34fb');
+  let characteristic;
+  try {
+    characteristic = await service.getCharacteristic(writeCharUuid);
+  } catch {
+    characteristic = await service.getCharacteristic('0000ff02-0000-1000-8000-00805f9b34fb');
+  }
+
+  return { device, server, characteristic };
+}
+
+/**
+ * Mengirim satu payload etiket ke characteristic yang sudah terbuka
+ */
+export async function sendRasterToCharacteristic(characteristic, rasterPayload, config, onProgress = () => {}, abortSignal = null) {
+  const chunkSize = config.bleChunkSize || 96;
+  const chunkDelay = config.bleChunkDelayMs || 15;
+  const totalBytes = rasterPayload.length;
+  let sentBytes = 0;
+
+  for (let offset = 0; offset < totalBytes; offset += chunkSize) {
+    if (abortSignal && abortSignal.aborted) {
+      throw new Error('Pencetakan dibatalkan.');
     }
 
-    onStatus({ level: 'info', text: 'Mendapatkan GATT Characteristic write...' });
-    let characteristic;
-    try {
-      characteristic = await service.getCharacteristic(writeCharUuid);
-    } catch {
-      characteristic = await service.getCharacteristic('0000ff02-0000-1000-8000-00805f9b34fb');
+    const chunk = rasterPayload.subarray(offset, Math.min(offset + chunkSize, totalBytes));
+    if (characteristic.writeValueWithoutResponse) {
+      await characteristic.writeValueWithoutResponse(chunk);
+    } else {
+      await characteristic.writeValue(chunk);
     }
 
-    // Mengirim data per-chunk
-    const totalBytes = rasterPayload.length;
-    let sentBytes = 0;
+    sentBytes += chunk.length;
+    const progress = Math.round((sentBytes / totalBytes) * 100);
+    onProgress(progress, sentBytes, totalBytes);
+
+    if (chunkDelay > 0 && offset + chunkSize < totalBytes) {
+      await sleep(chunkDelay);
+    }
+  }
+
+  return { success: true, totalBytes };
+}
+
+/**
+ * Menutup sesi Bluetooth secara aman
+ */
+export function closeBleSession(session, onStatus = () => {}) {
+  try {
+    if (session && session.device && session.device.gatt && session.device.gatt.connected) {
+      session.device.gatt.disconnect();
+      onStatus({ level: 'info', text: 'Koneksi BLE ditutup dengan aman.' });
+    }
+  } catch (err) {
+    console.warn('Gagal menutup koneksi BLE:', err);
+  }
+}
+
+/**
+ * Cetak data raster melalui Web Bluetooth API (BLE) - Mode Satuan / Monolitik
+ */
+export async function printViaBluetooth(rasterPayload, config, onStatus = () => {}) {
+  const session = await openBleSession(config, onStatus);
+  if (!session) return { success: false, cancelled: true };
+
+  try {
     onStatus({
       level: 'info',
-      text: `Mengirim ${totalBytes} bytes (chunk: ${chunkSize}b, jeda: ${chunkDelay}ms)...`,
+      text: `Mengirim ${rasterPayload.length} bytes ke printer...`,
       progress: 0
     });
 
-    for (let offset = 0; offset < totalBytes; offset += chunkSize) {
-      const chunk = rasterPayload.subarray(offset, Math.min(offset + chunkSize, totalBytes));
-      
-      // Kirim tanpa respon jika didukung untuk kecepatan, fallback dengan writeValue
-      if (characteristic.writeValueWithoutResponse) {
-        await characteristic.writeValueWithoutResponse(chunk);
-      } else {
-        await characteristic.writeValue(chunk);
+    const res = await sendRasterToCharacteristic(
+      session.characteristic,
+      rasterPayload,
+      config,
+      (progress, sent, total) => {
+        onStatus({
+          level: 'progress',
+          text: `Terkirim ${sent}/${total} byte (${progress}%)`,
+          progress
+        });
       }
-
-      sentBytes += chunk.length;
-      const progress = Math.round((sentBytes / totalBytes) * 100);
-      onStatus({
-        level: 'progress',
-        text: `Terkirim ${sentBytes}/${totalBytes} byte (${progress}%)`,
-        progress
-      });
-
-      if (chunkDelay > 0 && offset + chunkSize < totalBytes) {
-        await sleep(chunkDelay);
-      }
-    }
+    );
 
     onStatus({ level: 'success', text: 'Cetak BLE berhasil selesai!', progress: 100 });
-    return { success: true, totalBytes };
+    return res;
   } catch (err) {
     onStatus({ level: 'error', text: `Error transmisi BLE: ${err.message}` });
     throw err;
   } finally {
-    if (device && device.gatt && device.gatt.connected) {
-      device.gatt.disconnect();
-      onStatus({ level: 'info', text: 'Koneksi BLE ditutup dengan aman.' });
-    }
+    closeBleSession(session, onStatus);
   }
 }
 
 /**
  * Cetak data raster melalui Web Serial API (Bluetooth COM Port Windows)
- *
- * @param {Uint8Array} rasterPayload - Data byte ESC/POS lengkap
- * @param {Object} config - Pengaturan printer (baudRate)
- * @param {Function} onStatus - Callback untuk status langkah demi langkah
  */
 export async function printViaSerial(rasterPayload, config, onStatus = () => {}) {
   const baudRate = parseInt(config.serialBaudRate, 10) || 9600;
@@ -231,7 +255,6 @@ export async function printViaSerial(rasterPayload, config, onStatus = () => {})
         progress
       });
 
-      // Jeda 5ms agar buffer serial Windows tidak tersedak
       await sleep(5);
     }
 
@@ -248,7 +271,7 @@ export async function printViaSerial(rasterPayload, config, onStatus = () => {})
         onStatus({ level: 'info', text: 'Port serial ditutup dengan bersih.' });
       }
     } catch {
-      // Abaikan jika port sudah tertutup
+      // ignore
     }
   }
 }

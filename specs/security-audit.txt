@@ -1,0 +1,261 @@
+# Security Audit Report: WebEtiket (EtiketCepat)
+Tanggal Audit: 2026-11-24
+Auditor: webetiket-appsec (Application Security Engineer)
+Cakupan: Seluruh modul di src/, konfigurasi Vite, dan berkas indeks web
+Status Audit: SELESAI
+Vonis: FAIL
+
+================================================================================
+RINGKASAN EKSEKUTIF & MATRIKS TEMUAN
+================================================================================
+Total Temuan:
+- Critical : 0
+- High     : 1 (Blocking Release)
+- Medium   : 6 (Fix Recommended)
+- Low      : 2 (Hardening Opportunity)
+- Info     : 1 (Design Note)
+
+Vonis FAIL diterbitkan karena adanya temuan tingkat High pada penanganan deserialisasi
+berkas impor backup (A08: Software and Data Integrity Failures) tanpa skema validasi ketat,
+serta ketiadaan Content Security Policy (CSP) dan sanitasi Formula Injection (CSV).
+
+| ID Temuan | Kategori OWASP | Tingkat | Deskripsi Singkat | Lokasi Berkas | Status |
+|-----------|----------------|---------|-------------------|---------------|--------|
+| SEC-01 | A08: Data Integrity Failures | HIGH | Insecure Deserialization & No Schema Validation pada Import JSON Backup | src/utils/storage.js:172-208 | OPEN |
+| SEC-02 | A03: Injection | MEDIUM | CSV Formula Injection (CWE-1236) pada Ekspor CSV | src/components/MedicineTab.jsx:115-126 | OPEN |
+| SEC-03 | A05: Security Misconfiguration | MEDIUM | Ketiadaan Content Security Policy (CSP) & Header Pengaman | index.html:1-15 | OPEN |
+| SEC-04 | A04: Insecure Design | MEDIUM | Unbounded Canvas Allocation / DoS (CWE-400) pada Batch Strip Rendering | src/utils/labelRenderer.js:428-435 | OPEN |
+| SEC-05 | A08: Data Integrity Failures | MEDIUM | Validasi MIME Type Template Gambar Tidak Kuat (Bypass ke SVG/Non-PNG) | src/components/CalibrationTab.jsx:107-111 | OPEN |
+| SEC-06 | A02: Cryptographic Failures | MEDIUM | Paparan Protected Health Information (PHI) Pasien Tanpa Proteksi Enkripsi | src/utils/storage.js:135-167 | OPEN |
+| SEC-07 | A01: Broken Access Control | MEDIUM | Ketiadaan Kontrol Akses / Autentikasi untuk Modifikasi Data Master Obat | src/components/MedicineTab.jsx:100-113 | OPEN |
+| SEC-08 | A09: Logging & Monitoring | MEDIUM | Log Audit Operasi Kritis Bersifat Transient (Tidak Persisten) | src/components/PrintTab.jsx:84-91 | OPEN |
+| SEC-09 | A04: Insecure Design | LOW | Ketiadaan Batas Bawah Delay Transmisi BLE (Risiko Buffer Microcontroller) | src/components/CalibrationTab.jsx:597-603 | OPEN |
+| SEC-10 | A05: Security Misconfiguration | LOW | Filter Pemindaian BLE Menggunakan acceptAllDevices: true | src/services/t02Printer.js:98-103 | OPEN |
+| SEC-11 | A10: SSRF | INFO | Standalone PWA Offline (Tidak Ada Outbound HTTP Request) | N/A | PASS |
+
+================================================================================
+AUDIT RINCI BERDASARKAN OWASP TOP 10 (2021)
+================================================================================
+
+--------------------------------------------------------------------------------
+A01:2021 - Broken Access Control
+--------------------------------------------------------------------------------
+Temuan: SEC-07 (MEDIUM)
+Lokasi: src/components/MedicineTab.jsx, src/components/CalibrationTab.jsx
+Deskripsi:
+Aplikasi berjalan sebagai single-page PWA tanpa autentikasi maupun pemisahan peran
+(Role-Based Access Control / RBAC). Dalam konteks Instalasi Farmasi / Rumah Sakit,
+terminal komputer umumnya digunakan bersama oleh beberapa petugas (shared workstation).
+Setiap orang yang memiliki akses fisik ke browser dapat:
+1. Menghapus atau mengubah master dosis obat tanpa konfirmasi otorisasi/PIN.
+2. Mengubah kalibrasi titik cetak yang berdampak pada salah cetak aturan pakai pasien.
+Dampak:
+Integritas data klinis terancam. Kesalahan penulisan dosis atau penghapusan obat
+esensial oleh pihak tidak berwenang dapat merugikan keselamatan pasien.
+Rekomendasi Remediasi:
+Tambahkan mekanisme kunci sesi / Operator PIN (misal: PIN 4 digit untuk operasi
+tambah/edit/hapus master obat dan reset kalibrasi pabrik).
+
+--------------------------------------------------------------------------------
+A02:2021 - Cryptographic Failures
+--------------------------------------------------------------------------------
+Temuan: SEC-06 (MEDIUM)
+Lokasi: src/utils/storage.js:135-167, src/components/PrintTab.jsx:31-36
+Deskripsi:
+Data etiket mencakup data medis pasien: Nama Pasien, Nomor Rekam Medis (No. Resep),
+Tanggal, dan Daftar Obat Terapi. Meskipun saat ini antrean tidak disimpan permanen
+di IndexedDB, berkas cadangan (backup JSON) dan clipboard data berpotensi mengekspos
+Protected Health Information (PHI) secara plaintext tanpa proteksi enkripsi at-rest.
+Dampak:
+Pelanggaran kerahasiaan data rekam medis pasien sesuai regulasi perlindungan data pribadi
+dan standar rekam medis elektronik.
+Rekomendasi Remediasi:
+1. Berikan notifikasi peringatan pada tombol "Backup Sistem" bahwa file JSON berisi data klinis.
+2. Sediakan opsi ekspor terenkripsi menggunakan Web Crypto API (AES-GCM-256) dengan kata sandi.
+
+--------------------------------------------------------------------------------
+A03:2021 - Injection
+--------------------------------------------------------------------------------
+Temuan: SEC-02 (MEDIUM)
+Lokasi: src/components/MedicineTab.jsx:115-126
+Deskripsi:
+Ekspor template CSV dan data obat tidak menerapkan sanitasi Formula Injection (CWE-1236).
+Karakter pemicu formula pada aplikasi spreadsheet seperti '=', '+', '-', '@', '\t', '\r'
+di awal nilai kolom (misal: nama obat atau catatan =cmd|'/c calc'!A0) akan dieksekusi oleh
+Microsoft Excel atau LibreOffice jika berkas dibuka oleh operator/apoteker.
+Selain itu, parsing CSV di handleFileChange (baris 147) menggunakan line.split(',') yang rentan
+gagal jika nilai mengandung tanda koma di dalam tanda petik.
+Rekomendasi Remediasi:
+1. Lakukan escaping karakter formula dengan awalan tanda petik tunggal (') pada string yang diawali [=+\-@\t\r].
+2. Gunakan parser tokenizer RFC 4180 untuk menangani koma di dalam string.
+
+--------------------------------------------------------------------------------
+A04:2021 - Insecure Design
+--------------------------------------------------------------------------------
+Temuan: SEC-04 (MEDIUM) & SEC-09 (LOW)
+Lokasi: src/utils/labelRenderer.js:428-435, src/components/CalibrationTab.jsx:597-603
+Deskripsi:
+1. Unbounded Canvas Allocation: Pada fungsi renderBatchStripPng, tinggi canvas batch dihitung
+   secara kumulatif tanpa batas maksimal:
+   totalHeight = labelHeights.reduce((acc, h) => acc + h + separatorHeight, 0);
+   Jika antrean mencapai ratusan stiker, totalHeight melebihi limit canvas browser (32.767 piksel
+   di Chromium/Firefox), menyebabkan context.getContext('2d') mengembalikan null atau memicu
+   Out-Of-Memory (OOM) browser crash (Client-Side Denial of Service).
+2. Hardware Flooding: Pengaturan bleChunkDelayMs dapat diisi 0 ms, berpotensi membanjiri buffer
+   UART mikrokontroler printer Phomemo T02 hingga crash atau memanaskan kepala thermal secara berlebih.
+Rekomendasi Remediasi:
+1. Batasi antrean cetak batch strip maksimal 30 stiker per berkas PNG (atau batas tinggi 20.000 px).
+2. Terapkan batas bawah (floor) bleChunkDelayMs minimal 5 ms pada setter konfigurasi.
+
+--------------------------------------------------------------------------------
+A05:2021 - Security Misconfiguration
+--------------------------------------------------------------------------------
+Temuan: SEC-03 (MEDIUM) & SEC-10 (LOW)
+Lokasi: index.html:1-15, src/services/t02Printer.js:98-103
+Deskripsi:
+1. File index.html tidak memiliki Content-Security-Policy (CSP) meta tag. Tidak ada pembatasan
+   terhadap skrip inline, pembatasan koneksi, atau pencegahan framing (clickjacking).
+2. Pemanggilan navigator.bluetooth.requestDevice menggunakan acceptAllDevices: true yang memunculkan
+   seluruh perangkat Bluetooth sekitar ke hadapan pengguna, meningkatkan risiko salah pilih periferal.
+Rekomendasi Remediasi:
+1. Tambahkan meta tag CSP ketat di index.html:
+   default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self';
+2. Sediakan namePrefix filter pada Web Bluetooth jika dimungkinkan oleh spesifikasi target hardware.
+
+--------------------------------------------------------------------------------
+A06:2021 - Vulnerable and Outdated Components
+--------------------------------------------------------------------------------
+Status: PASS (No direct high-risk vulnerabilities detected)
+Deskripsi:
+Ketergantungan utama aplikasi:
+- react & react-dom: 18.3.1 (Stable & Modern)
+- idb-keyval: 6.2.1 (Lightweight, zero-dependency IndexedDB wrapper)
+- lucide-react: 0.460.0
+- vite: 5.4.2 & vite-plugin-pwa: 0.20.5
+Rekomendasi:
+Lakukan audit periodik menggunakan npm audit saat terhubung ke jaringan CI/CD.
+
+--------------------------------------------------------------------------------
+A07:2021 - Identification and Authentication Failures
+--------------------------------------------------------------------------------
+Temuan: Tercakup dalam SEC-07 (MEDIUM)
+Deskripsi:
+Aplikasi saat ini beroperasi pada status unauthenticated standalone client.
+Rekomendasi:
+Menyediakan fitur auto-lock setelah periode idle (misal 15 menit) untuk melindungi layar
+kerja apotek dari pandangan pihak yang tidak berwenang.
+
+--------------------------------------------------------------------------------
+A08:2021 - Software and Data Integrity Failures
+--------------------------------------------------------------------------------
+Temuan: SEC-01 (HIGH - BLOCKING) & SEC-05 (MEDIUM)
+Lokasi: src/utils/storage.js:172-208, src/components/CalibrationTab.jsx:107-111
+Deskripsi:
+1. Insecure Deserialization / Lack of Schema Validation:
+   Fungsi importAllData menerima objek JSON bebas dan langsung menyimpannya ke IndexedDB
+   tanpa validasi tipe data, panjang string, batas koordinat, maupun sanitasi kunci.
+   Serangan dapat menyuntikkan properti berbahaya, koordinat negatif/raksasa yang merusak canvas,
+   atau payload string data URL berukuran ratusan megabyte yang memicu storage exhaustion.
+2. Validasi file template latar hanya memeriksa substring file.type.includes('png').
+   Pemeriksaan ini dapat dikelabui dengan mengubah ekstensi berkas. Mengunggah gambar non-PNG
+   atau SVG berbahaya dapat merusak proses rasterisasi canvas (canvas tainting).
+Rekomendasi Remediasi:
+1. Terapkan skema validasi tipe ketat (runtime schema assertion) untuk seluruh field obat,
+   kalibrasi printer, dan format template pada fungsi importAllData.
+2. Validasi magic bytes PNG (89 50 4E 47 0D 0A 1A 0A) sebelum menerima template latar.
+
+--------------------------------------------------------------------------------
+A09:2021 - Security Logging and Monitoring Failures
+--------------------------------------------------------------------------------
+Temuan: SEC-08 (MEDIUM)
+Lokasi: src/components/PrintTab.jsx:84-91
+Deskripsi:
+Riwayat log status hanya disimpan pada state React transient (statusLogs) dan dipotong
+maksimal 30 entri. Saat halaman direfresh, seluruh riwayat hilang. Operasi penting seperti
+penghapusan master obat, impor data, dan kegagalan transmisi cetak tidak memiliki jejak audit permanen.
+Rekomendasi Remediasi:
+Simpan log audit peristiwa mutasi data (CREATE, UPDATE, DELETE, IMPORT, RESET) ke store
+IndexedDB terpisah (etiket_audit_trail) dengan batas rotasi misal 500 entri terbaru.
+
+--------------------------------------------------------------------------------
+A10:2021 - Server-Side Request Forgery (SSRF)
+--------------------------------------------------------------------------------
+Status: PASS (Not Applicable)
+Deskripsi:
+Aplikasi bersifat 100% offline client-side PWA, tidak memiliki endpoint server penerima URL
+eksternal. Jika di masa mendatang specs/api-contract.json diimplementasikan, wajib menerapkan
+allowlist domain dan validasi URL ketat pada sisi backend.
+
+================================================================================
+CONTOH PERBAIKAN KODE AMAN (SECURE FIX EXAMPLES)
+================================================================================
+
+1. Perbaikan Skema Validasi Import Data (src/utils/storage.js):
+```javascript
+export function validateImportPayload(data) {
+  if (!data || typeof data !== 'object') {
+    throw new Error('Payload cadangan bukan objek JSON yang valid.');
+  }
+
+  // Validasi array medicines
+  if (data.medicines !== undefined) {
+    if (!Array.isArray(data.medicines)) {
+      throw new Error('Format master obat harus berupa array.');
+    }
+    for (const med of data.medicines) {
+      if (!med.namaObat || typeof med.namaObat !== 'string' || med.namaObat.length > 100) {
+        throw new Error('Setiap obat wajib memiliki namaObat valid (maks 100 karakter).');
+      }
+    }
+  }
+
+  // Validasi kalibrasi printer
+  if (data.calibration !== undefined) {
+    const p = data.calibration.printer;
+    if (p) {
+      if (typeof p.lebarCanvas !== 'number' || p.lebarCanvas < 100 || p.lebarCanvas > 1000) {
+        throw new Error('Lebar canvas tidak valid.');
+      }
+      if (typeof p.tinggiCanvas !== 'number' || p.tinggiCanvas < 100 || p.tinggiCanvas > 1000) {
+        throw new Error('Tinggi canvas tidak valid.');
+      }
+    }
+  }
+
+  return true;
+}
+```
+
+2. Perbaikan Anti Formula Injection pada CSV (src/components/MedicineTab.jsx):
+```javascript
+function sanitizeCsvCell(value) {
+  if (value === null || value === undefined) return '""';
+  let str = String(value);
+  // Netralisir karakter pemicu formula Excel/Calc
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  // Escape tanda kutip ganda sesuai RFC 4180
+  return `"${str.replace(/"/g, '""')}"`;
+}
+```
+
+3. Penambahan Content Security Policy di index.html:
+```html
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self';" />
+<meta http-equiv="X-Content-Type-Options" content="nosniff" />
+<meta name="referrer" content="no-referrer" />
+```
+
+================================================================================
+RENCANA TINDAK LANJUT (ACTION PLAN)
+================================================================================
+1. [MUST-FIX SEBELUM MERGE / RELEASE]:
+   - [ ] Implementasikan fungsi validasi skema runtime pada importAllData (SEC-01).
+   - [ ] Terapkan sanitasi formula injection pada ekspor CSV (SEC-02).
+   - [ ] Tambahkan meta tag Content-Security-Policy pada index.html (SEC-03).
+   - [ ] Tambahkan batas atas ukuran antrean batch PNG (maksimal 30 item) (SEC-04).
+2. [HARDENING BERIKUTNYA]:
+   - [ ] Tambahkan verifikasi PIN sederhana untuk aksi hapus obat dan reset kalibrasi (SEC-07).
+   - [ ] Implementasikan penyimpanan audit log ke IndexedDB (SEC-08).
+   - [ ] Validasi magic bytes PNG pada pengunggahan gambar template (SEC-05).

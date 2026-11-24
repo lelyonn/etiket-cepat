@@ -1,0 +1,109 @@
+{
+  "users": [
+    {
+      "id": "usr-admin-1",
+      "name": "System Administrator",
+      "email": "admin@webetiket.local",
+      "passwordHash": "e4d9e2a4402e4d5c35b3d89a8fb25b5a0fefb926c1185373c102f62a09f758110ea9245f9e091e2ec9b72d95fb22d42efd6f7f6bb07e491ea2713b4ba863cb6a",
+      "salt": "81f27c7b4ec177fd0acb46679a630ac1",
+      "role": "admin",
+      "createdAt": "2026-11-24T07:19:02.399Z",
+      "updatedAt": "2026-11-24T07:19:02.399Z"
+    },
+    {
+      "id": "usr-org-1",
+      "name": "Kiara Event Organizer",
+      "email": "organizer@webetiket.local",
+      "passwordHash": "5220bae2f239b6c714e4f3f398eb25f961f66c5a5dbe3d3aee9df15e05b5b2286e1a5d2446d2b580a674b228731cc37676c56b7eb3da88a31d3d8c17bf8af699",
+      "salt": "92ab4ca4b54dc9a1e8d6883c11f32c70",
+      "role": "organizer",
+      "createdAt": "2026-11-24T07:19:02.399Z",
+      "updatedAt": "2026-11-24T07:19:02.399Z"
+    },
+    {
+      "id": "usr-scan-1",
+      "name": "Gate Scanner Staff",
+      "email": "scanner@webetiket.local",
+      "passwordHash": "a3487f3fd302e9a77db082f50636c25ea23919f5aeed686099267158dcd98c2af23adc71311c744a8c679018cbc438691f02b6bc53e53798ac76209c6f716d4c",
+      "salt": "5823e5ce98734115df0013cc1dddb487",
+      "role": "scanner",
+      "createdAt": "2026-11-24T07:19:02.399Z",
+      "updatedAt": "2026-11-24T07:19:02.399Z"
+    },
+    {
+      "id": "usr-att-1",
+      "name": "Leonard Jonathan",
+      "email": "leonard@example.com",
+      "passwordHash": "4daa4586d6d787566c5971e9188ce97cd7f6343be5de8c0ec930f1f05202bb43e4f1437ed8203014d07d4c4137667c65950804adda56278d32fa6c9e6cba062a",
+      "salt": "57ee12fb19486a35a992763e79ba1818",
+      "role": "attendee",
+      "createdAt": "2026-11-24T07:19:02.399Z",
+      "updatedAt": "2026-11-24T07:19:02.399Z"
+    }
+  ],
+  "events": [
+    {
+      "id": "evt-konser-akustik-2026",
+      "title": "Konser Musik Akustik Kiara 2026",
+      "description": "Malam pertunjukan musik akustik langsung dengan tata panggung audio modern.",
+      "date": "2026-12-15T19:00:00.000Z",
+      "location": "Grand Hall Kiara Surakarta",
+      "price": 75000,
+      "quota": 300,
+      "bookedCount": 1,
+      "status": "active",
+      "organizerId": "usr-org-1",
+      "createdAt": "2026-11-24T07:19:02.399Z",
+      "updatedAt": "2026-11-24T07:19:02.399Z"
+    },
+    {
+      "id": "evt-cloud-security-2026",
+      "title": "Seminar Nasional Cloud Security & DevOps 2026",
+      "description": "Bedah arsitektur keamanan cloud terdistribusi, zero trust, dan audit kepatuhan DevSecOps.",
+      "date": "2026-12-20T09:00:00.000Z",
+      "location": "Auditorium TI UNS Surakarta",
+      "price": 50000,
+      "quota": 200,
+      "bookedCount": 1,
+      "status": "active",
+      "organizerId": "usr-org-1",
+      "createdAt": "2026-11-24T07:19:02.399Z",
+      "updatedAt": "2026-11-24T07:19:02.399Z"
+    }
+  ],
+  "tickets": [
+    {
+      "id": "tkt-demo-1",
+      "ticketCode": "ETK-2612-A1B2-C3D4",
+      "eventId": "evt-konser-akustik-2026",
+      "eventTitle": "Konser Musik Akustik Kiara 2026",
+      "userId": "usr-att-1",
+      "customerName": "Leonard Jonathan",
+      "customerEmail": "leonard@example.com",
+      "customerPhone": "081234567890",
+      "token": "88429b0145f53ca3c04d04915e08dbd9f041f556a7c3a32c88cf5733ef66dbfb",
+      "qrCodePayload": "{\"code\":\"ETK-2612-A1B2-C3D4\",\"eventId\":\"evt-konser-akustik-2026\",\"email\":\"leonard@example.com\",\"sig\":\"88429b0145f53ca3c04d04915e08dbd9f041f556a7c3a32c88cf5733ef66dbfb\"}",
+      "status": "valid",
+      "usedAt": null,
+      "usedBy": null,
+      "usedByName": null,
+      "createdAt": "2026-11-24T07:19:02.399Z",
+      "updatedAt": "2026-11-24T07:19:02.399Z"
+    }
+  ],
+  "checkins": [],
+  "audit_logs": [
+    {
+      "id": "0bac9399-231b-4632-9ed6-ad65f0668776",
+      "userId": "system",
+      "action": "SYSTEM_INIT",
+      "resource": "DATABASE",
+      "resourceId": null,
+      "status": "SUCCESS",
+      "ipAddress": "127.0.0.1",
+      "userAgent": "System Seed Initializer",
+      "details": "Inisialisasi basis data WebEtiket dengan data bawaan selesai.",
+      "createdAt": "2026-11-24T07:19:02.399Z"
+    }
+  ]
+}

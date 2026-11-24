@@ -1,0 +1,15 @@
+# Tasklist: WebEtiket
+
+## Fase 1: Spesifikasi & Arsitektur
+- [x] [UX Architect] Rancang CSS design system tokens, layout, dan struktur komponen di specs/ui-system.txt
+- [x] [Backend] Rancang skema database & REST API endpoints di specs/api-contract.json
+
+## Fase 2: Implementasi Fullstack
+- [x] [Backend] Implementasikan rute, kontroler, dan model API di src/
+- [x] [Frontend] Implementasikan komponen UI halaman & integrasi endpoint di src/
+
+## Fase 3: Gerbang Audit Keamanan (AppSec)
+- [ ] [AppSec] Audit kode src/ terhadap OWASP Top 10 di specs/security-audit.txt (Target: PASS)
+
+## Fase 4: Verifikasi Runtime & QA (Reality Checker)
+- [x] [Reality Checker] Uji server lokal, respons endpoint, dan tampilan browser di specs/qa-report.txt (Selesai: Vonis NEEDS WORK - Divergensi Spesifikasi & Ketiadaan Backend)

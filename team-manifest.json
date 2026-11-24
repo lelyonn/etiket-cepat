@@ -1,0 +1,49 @@
+{
+  "project": "webetiket",
+  "path": "D:\\WebKiara",
+  "space": "sp13ed0499ad520e72c144577524e8f6f2",
+  "whereLabel": "WEB ETIKET",
+  "engine": "Antigravity CLI (agy)",
+  "orchestrator": {
+    "name": "webetiket-orchestrator",
+    "role": "orchestrator",
+    "ruleFile": ".agents/rules/01-orchestrator.md"
+  },
+  "workers": [
+    {
+      "name": "webetiket-ux-architect",
+      "role": "ux-architect",
+      "title": "UX Architect",
+      "ruleFile": ".agents/rules/02-ux-architect.md",
+      "output": "specs/ui-system.txt"
+    },
+    {
+      "name": "webetiket-backend",
+      "role": "backend",
+      "title": "Backend",
+      "ruleFile": ".agents/rules/03-backend.md",
+      "output": "specs/api-contract.json"
+    },
+    {
+      "name": "webetiket-frontend",
+      "role": "frontend",
+      "title": "Frontend",
+      "ruleFile": ".agents/rules/04-frontend.md",
+      "output": "src/"
+    },
+    {
+      "name": "webetiket-appsec",
+      "role": "appsec",
+      "title": "AppSec",
+      "ruleFile": ".agents/rules/05-appsec.md",
+      "output": "specs/security-audit.txt"
+    },
+    {
+      "name": "webetiket-reality-checker",
+      "role": "reality-checker",
+      "title": "Reality Checker",
+      "ruleFile": ".agents/rules/06-reality-checker.md",
+      "output": "specs/qa-report.txt"
+    }
+  ]
+}

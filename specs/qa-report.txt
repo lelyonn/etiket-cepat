@@ -1,0 +1,112 @@
+# Integration Agent Reality-Based Report: WebEtiket
+
+## 🔍 Reality Check Validation
+**Commands Executed**:
+1. `npm run build`: Vite v5.4.21 bundling production sukses (dist/ 248 KiB, Service Worker aktif).
+2. `node test-backend.js`: 14/14 unit & integration test REST API lulus (Health, RBAC, HMAC Anti-Tampering, Anti-Double Spend, JWT Auth).
+3. `node src/api/standalone.js` (Port 3001): Uji live endpoint `/api/health` dan `/api/events` via HTTP fetch nyata (Status: 200 OK).
+4. `npx vite preview --port 4173 --strictPort`: Server preview frontend production dijalankan.
+5. Headless Chrome (`C:\Program Files\Google\Chrome\Application\chrome.exe`) + Chrome DevTools Protocol (CDP): Pengujian multi-viewport, rendering DOM nyata, dan simulasi interaksi pengguna.
+
+**Evidence Captured**:
+- Multi-device screenshots:
+  - `public/qa-screenshots/responsive-desktop.png` (1920x1080, 108 KB)
+  - `public/qa-screenshots/responsive-tablet.png` (768x1024, 75.5 KB)
+  - `public/qa-screenshots/responsive-mobile.png` (375x667, 44 KB)
+- User journey & interaction screenshots:
+  - `public/qa-screenshots/journey-step1-print.png` (Tampilan awal halaman cetak etiket obat)
+  - `public/qa-screenshots/journey-step2-form-filled.png` (Pengisian formulir pasien Tn. Budi Santoso & obat Paracetamol)
+  - `public/qa-screenshots/journey-step2-queue-added.png` (Interaksi antrean cetak)
+  - `public/qa-screenshots/journey-step3-medicines.png` (Tabel Master Obat 10 item dari IndexedDB)
+  - `public/qa-screenshots/journey-step4-calibration.png` (Tab kalibrasi koordinat kanvas printer)
+  - `public/qa-screenshots/journey-step5-bluetooth.png` (Status tombol koneksi hardware Web Bluetooth)
+- Data audit & logs:
+  - `public/qa-screenshots/test-results.json` (Ringkasan performa dan metrik pengujian)
+  - `public/qa-screenshots/rendered-realtime.html` (Snapshot DOM render riil dari Chrome)
+
+**QA Cross-Validation**:
+- Laporan awal mencatat status `NEEDS WORK`.
+- Cross-check membuktikan backend REST API telah terpasang di `src/api/` dan lulus uji fungsional, namun **Frontend (`src/App.jsx`) masih merupakan antarmuka legacy "EtiketCepat: Farmasi & Label Thermal"**. Frontend belum dihubungkan ke modul API tiket acara, pemesanan, dan scanner QR.
+
+---
+
+## 📸 Complete System Evidence
+
+**Visual Documentation**:
+- **Desktop (1920x1080)**: Layout 2 kolom (Kiri: input formulir identitas pasien & obat; Kanan: live preview canvas etiket obat 384px + kontrol cetak).
+- **Tablet (768x1024)**: Layout bertransformasi responsif menjadi tumpukan vertikal (Formulir di atas, canvas preview di bawah) tanpa horizontal overflow.
+- **Mobile (375x667)**: Header ringkas, quick options chips dapat di-scroll/wrap, form input nyaman diakses satu tangan.
+
+**What System Actually Delivers**:
+- **Visual Quality**: Desain bersih, Tailwind CSS terstruktur, kontras baik (`bg-slate-100`, teks `slate-800`, panel putih dengan border `slate-200`, aksen biru `blue-600`).
+- **Actual Functionality**: 
+  - Backend: REST API lengkap di `src/api/` (autentikasi JWT, RBAC Admin/Organizer/Scanner/Attendee, HMAC SHA-256 anti-tampering QR code, penolakan double check-in 409 Conflict, sinkronisasi offline batch, audit logs).
+  - Frontend: Masih berupa aplikasi Farmasi/Label Obat Thermal 48mm / 384px (Phomemo T02).
+- **Gap Analysis**: `webetiket-frontend` belum mengintegrasikan katalog acara `/api/events`, alur pembelian `/api/tickets`, tiket saya dengan QR code, dan tampilan scanner kamera `/api/tickets/verify` ke dalam antarmuka web.
+
+---
+
+## 🧪 Integration Testing Results
+
+**End-to-End User Journeys**:
+1. **Server & Static Assets**: **PASS** (Latency root 5ms, manifest 5ms, sw 7ms).
+2. **Backend REST API**: **PASS** (14/14 test pass, port 3001 live response valid).
+3. **Frontend UI Rendering**: **PASS (pada scope legacy Etiket Obat)**, **FAIL (pada scope WebEtiket Event)**.
+4. **Integrasi Frontend-ke-Backend**: **FAIL** (Belum ada pemanggilan API dari komponen React ke `/api/*`).
+5. **Hardware Fallback**: **PARTIAL** (Ketiadaan simulator printer virtual saat Web Bluetooth tidak didukung lingkungan pengujian).
+
+**Cross-Device Consistency**: **PASS**
+- Tampilan Desktop, Tablet, dan Mobile tidak mengalami clipping teks atau layout shift fatal.
+
+**Performance Validation**:
+- Latency HTTP Root (`/`): **5 ms**
+- Latency API Health (`/api/health`): **4 ms**
+- Latency API Events (`/api/events`): **6 ms**
+- Inisialisasi IndexedDB: **< 150 ms**
+- Unhandled Console Errors: **0**
+
+**Specification Compliance**: **NEEDS WORK**
+- Backend: **100% Sesuai** dengan `specs/api-contract.json`.
+- Frontend: **0% Terintegrasi** dengan `specs/api-contract.json`. Masih menampilkan antarmuka farmasi lokal.
+
+---
+
+## 📊 Comprehensive Issue Assessment
+
+**Critical Issues**:
+1. **Frontend Belum Terintegrasi**: `src/App.jsx` belum menyertakan rute/tab untuk Pemesanan Tiket Acara, Tiket Saya (QR Code), dan Scanner Check-in petugas.
+2. **Middleware Vite Preview**: `src/api/vitePlugin.js` baru mendefinisikan `configureServer` (dev mode). Perlu menambahkan hook `configurePreviewServer` agar rute `/api/*` juga berjalan otomatis di server `vite preview`.
+
+**Medium Issues**:
+1. **Ketiadaan Virtual Printer / Fallback**: Fitur cetak BLE belum memiliki fallback preview PDF/ekspor gambar label jika BLE tidak tersedia di browser klien.
+2. **Skrip Test Belum di package.json**: `test-backend.js` dan skrip pengujian browser belum didaftarkan sebagai `npm test` di `package.json`.
+
+---
+
+## 🎯 Realistic Quality Certification
+
+**Overall Quality Rating**: **B-**
+**Design Implementation Level**: **Good** (Komponen bersih, kode backend terisolasi dengan rapi).
+**System Completeness (End-to-End)**: **50%** (Backend selesai 100%, Frontend integrasi tiket 0%).
+**Production Readiness**: **NEEDS WORK**
+
+---
+
+## 🔄 Deployment Readiness Assessment
+
+**Status**: **NEEDS WORK**
+
+**Required Fixes Before Production**:
+1. **Frontend Ticket Integration**: `webetiket-frontend` wajib membangun komponen UI untuk Katalog Event, Pembelian Tiket, Tampilan Tiket QR Code, dan Scanner Check-in terhubung ke `/api/*`.
+2. **Hook Preview Server**: Tambahkan `configurePreviewServer` di `src/api/vitePlugin.js`.
+3. **Registrasi Skrip Pengujian**: Daftarkan `"test": "node test-backend.js"` di `package.json`.
+4. **Verifikasi Lanjutan**: Jalankan pengujian ulang browser setelah Frontend dan Backend terhubung secara penuh.
+
+**Timeline for Production Readiness**: 1 siklus revisi (estimasi 2-4 jam pengerjaan oleh Frontend).
+**Revision Cycle Required**: **YES**
+
+---
+**Integration Agent**: webetiket-reality-checker
+**Assessment Date**: 2026-11-24
+**Evidence Location**: `public/qa-screenshots/`
+**Vonis Akhir**: **NEEDS WORK**

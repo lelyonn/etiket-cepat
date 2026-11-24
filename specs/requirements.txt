@@ -1,0 +1,12 @@
+PROJECT SPECIFICATION: WebEtiket (Etiket Cepat)
+
+Tujuan Proyek:
+- Membangun dan mengembangkan sistem web e-tiket cepat (PWA berbasis React + Vite + Tailwind).
+- Menyediakan alur pemesanan tiket, scanning/verifikasi tiket QR code, dan manajemen data tiket.
+
+Sasaran Fitur:
+1. Antarmuka responsif mobile-first untuk pembelian & visualisasi tiket QR.
+2. Penyimpanan data offline-ready (idb-keyval / PWA support).
+3. Backend API Contract untuk sinkronisasi tiket & validasi status.
+4. Keamanan ketat (validasi token tiket, anti-tampering, OWASP Top 10 compliance).
+5. Verifikasi runtime menyeluruh dengan pengujian fungsional dan visual.

@@ -1,0 +1,872 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "WebEtiket REST API Specification",
+    "version": "1.0.0",
+    "description": "Spesifikasi kontrak REST API dan skema basis data untuk sistem WebEtiket (Etiket Cepat PWA). Mendukung pemesanan tiket, QR code anti-tampering berbasis HMAC, verifikasi scanner offline-first, audit log keamanan, dan RBAC (Role-Based Access Control)."
+  },
+  "servers": [
+    {
+      "url": "/api",
+      "description": "Vite Integrated API Middleware & Standalone Server"
+    }
+  ],
+  "databaseSchema": {
+    "tables": {
+      "users": {
+        "description": "Menyimpan data akun pengguna dan staf sistem",
+        "columns": {
+          "id": "VARCHAR(36) PRIMARY KEY",
+          "name": "VARCHAR(100) NOT NULL",
+          "email": "VARCHAR(255) UNIQUE NOT NULL",
+          "passwordHash": "VARCHAR(255) NOT NULL",
+          "salt": "VARCHAR(64) NOT NULL",
+          "role": "ENUM('admin', 'organizer', 'scanner', 'attendee') DEFAULT 'attendee'",
+          "createdAt": "TIMESTAMP NOT NULL",
+          "updatedAt": "TIMESTAMP NOT NULL"
+        },
+        "indexes": [
+          "CREATE UNIQUE INDEX idx_users_email ON users(email);",
+          "CREATE INDEX idx_users_role ON users(role);"
+        ]
+      },
+      "events": {
+        "description": "Menyimpan katalog acara atau kegiatan tiket",
+        "columns": {
+          "id": "VARCHAR(36) PRIMARY KEY",
+          "title": "VARCHAR(200) NOT NULL",
+          "description": "TEXT",
+          "date": "TIMESTAMP NOT NULL",
+          "location": "VARCHAR(255) NOT NULL",
+          "price": "DECIMAL(12,2) NOT NULL DEFAULT 0.00",
+          "quota": "INTEGER NOT NULL DEFAULT 100",
+          "bookedCount": "INTEGER NOT NULL DEFAULT 0",
+          "status": "ENUM('draft', 'active', 'completed', 'cancelled') DEFAULT 'active'",
+          "organizerId": "VARCHAR(36) REFERENCES users(id)",
+          "createdAt": "TIMESTAMP NOT NULL",
+          "updatedAt": "TIMESTAMP NOT NULL"
+        },
+        "indexes": [
+          "CREATE INDEX idx_events_status ON events(status);",
+          "CREATE INDEX idx_events_date ON events(date);"
+        ]
+      },
+      "tickets": {
+        "description": "Menyimpan data tiket unik, status check-in, dan hash anti-tampering",
+        "columns": {
+          "id": "VARCHAR(36) PRIMARY KEY",
+          "ticketCode": "VARCHAR(32) UNIQUE NOT NULL",
+          "eventId": "VARCHAR(36) NOT NULL REFERENCES events(id)",
+          "userId": "VARCHAR(36) NOT NULL REFERENCES users(id)",
+          "customerName": "VARCHAR(100) NOT NULL",
+          "customerEmail": "VARCHAR(255) NOT NULL",
+          "customerPhone": "VARCHAR(30)",
+          "token": "VARCHAR(64) NOT NULL",
+          "qrCodePayload": "TEXT NOT NULL",
+          "status": "ENUM('valid', 'used', 'cancelled', 'refunded') DEFAULT 'valid'",
+          "usedAt": "TIMESTAMP NULL",
+          "usedBy": "VARCHAR(36) NULL REFERENCES users(id)",
+          "createdAt": "TIMESTAMP NOT NULL",
+          "updatedAt": "TIMESTAMP NOT NULL"
+        },
+        "indexes": [
+          "CREATE UNIQUE INDEX idx_tickets_code ON tickets(ticketCode);",
+          "CREATE INDEX idx_tickets_event_id ON tickets(eventId);",
+          "CREATE INDEX idx_tickets_user_id ON tickets(userId);",
+          "CREATE INDEX idx_tickets_status ON tickets(status);"
+        ]
+      },
+      "checkins": {
+        "description": "Log verifikasi tiket real-time dan audit scanning",
+        "columns": {
+          "id": "VARCHAR(36) PRIMARY KEY",
+          "ticketId": "VARCHAR(36) NOT NULL REFERENCES tickets(id)",
+          "ticketCode": "VARCHAR(32) NOT NULL",
+          "eventId": "VARCHAR(36) NOT NULL",
+          "scannedAt": "TIMESTAMP NOT NULL",
+          "scannedBy": "VARCHAR(36) NOT NULL",
+          "scannerName": "VARCHAR(100) NOT NULL",
+          "result": "ENUM('SUCCESS', 'ALREADY_USED', 'INVALID_TOKEN', 'EVENT_MISMATCH', 'CANCELLED') NOT NULL",
+          "ipAddress": "VARCHAR(45) NOT NULL",
+          "notes": "VARCHAR(255)"
+        },
+        "indexes": [
+          "CREATE INDEX idx_checkins_ticket_id ON checkins(ticketId);",
+          "CREATE INDEX idx_checkins_event_id ON checkins(eventId);",
+          "CREATE INDEX idx_checkins_scanned_at ON checkins(scannedAt);"
+        ]
+      },
+      "audit_logs": {
+        "description": "Log jejak audit keamanan seluruh aksi mutasi data",
+        "columns": {
+          "id": "VARCHAR(36) PRIMARY KEY",
+          "userId": "VARCHAR(36)",
+          "action": "VARCHAR(100) NOT NULL",
+          "resource": "VARCHAR(100) NOT NULL",
+          "resourceId": "VARCHAR(36)",
+          "status": "ENUM('SUCCESS', 'FAILED') NOT NULL",
+          "ipAddress": "VARCHAR(45) NOT NULL",
+          "userAgent": "VARCHAR(255)",
+          "details": "TEXT",
+          "createdAt": "TIMESTAMP NOT NULL"
+        },
+        "indexes": [
+          "CREATE INDEX idx_audit_action ON audit_logs(action);",
+          "CREATE INDEX idx_audit_created ON audit_logs(createdAt);"
+        ]
+      }
+    }
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Health check status server dan database",
+        "operationId": "getHealth",
+        "responses": {
+          "200": {
+            "description": "Server beroperasi normal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/register": {
+      "post": {
+        "summary": "Registrasi akun pengguna baru (attendee)",
+        "operationId": "registerUser",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Registrasi berhasil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthSuccessResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestError"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictError"
+          }
+        }
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "summary": "Autentikasi kredensial dan penerbitan JWT session token",
+        "operationId": "loginUser",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Login berhasil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthSuccessResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestError"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          }
+        }
+      }
+    },
+    "/auth/me": {
+      "get": {
+        "summary": "Mendapatkan profil akun yang sedang login",
+        "operationId": "getCurrentUser",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Data profil ditemukan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          }
+        }
+      }
+    },
+    "/events": {
+      "get": {
+        "summary": "Daftar acara aktif untuk pemesanan tiket",
+        "operationId": "getEvents",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["active", "completed", "cancelled", "all"]
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Daftar acara berhasil diambil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Event"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Membuat acara baru (Admin atau Organizer)",
+        "operationId": "createEvent",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateEventRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Acara berhasil dibuat",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Event"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestError"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenError"
+          }
+        }
+      }
+    },
+    "/events/{id}": {
+      "get": {
+        "summary": "Mendapatkan detail acara berdasarkan ID",
+        "operationId": "getEventById",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Acara ditemukan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Event"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundError"
+          }
+        }
+      }
+    },
+    "/tickets": {
+      "get": {
+        "summary": "Daftar tiket pengguna (atau seluruh tiket jika admin)",
+        "operationId": "getTickets",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "query",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": { "type": "string", "enum": ["valid", "used", "cancelled"] }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Daftar tiket berhasil diambil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/Ticket" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          }
+        }
+      },
+      "post": {
+        "summary": "Pemesanan/Penerbitan tiket baru dengan hash anti-tampering",
+        "operationId": "createTicket",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTicketRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Tiket berhasil diterbitkan lengkap dengan payload QR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundError"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictError"
+          }
+        }
+      }
+    },
+    "/tickets/{id}": {
+      "get": {
+        "summary": "Detail tiket lengkap dengan QR code dan verifikasi token",
+        "operationId": "getTicketById",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Detail tiket ditemukan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundError"
+          }
+        }
+      }
+    },
+    "/tickets/verify": {
+      "post": {
+        "summary": "Verifikasi dan check-in scanning tiket di pintu masuk acara",
+        "description": "Memvalidasi tanda tangan HMAC QR code, memeriksa status belum dipakai, mencatat log audit scanning, dan mengubah status tiket menjadi 'used' secara atomik.",
+        "operationId": "verifyTicket",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyTicketRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Tiket VALID dan berhasil check-in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifySuccessResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Format token QR tidak valid atau korup",
+            "$ref": "#/components/responses/BadRequestError"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenError"
+          },
+          "404": {
+            "description": "Tiket tidak terdaftar di sistem",
+            "$ref": "#/components/responses/NotFoundError"
+          },
+          "409": {
+            "description": "Tiket sudah pernah digunakan sebelumnya (Double Check-in terdeteksi)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyConflictResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tickets/sync": {
+      "post": {
+        "summary": "Sinkronisasi batch riwayat check-in offline dari scanner PWA",
+        "operationId": "syncOfflineScans",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncOfflineRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Batch verifikasi offline berhasil diproses",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncOfflineResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestError"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          }
+        }
+      }
+    },
+    "/audit-logs": {
+      "get": {
+        "summary": "Daftar log aktivitas dan audit keamanan sistem (Admin)",
+        "operationId": "getAuditLogs",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": { "type": "integer", "default": 50 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Log audit berhasil diambil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/AuditLog" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenError"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Sertakan token JWT pada header: 'Authorization: Bearer <token>'"
+      }
+    },
+    "schemas": {
+      "HealthResponse": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "string", "example": "ok" },
+          "service": { "type": "string", "example": "WebEtiket API" },
+          "version": { "type": "string", "example": "1.0.0" },
+          "timestamp": { "type": "string", "format": "date-time" },
+          "uptime": { "type": "number", "example": 12.34 }
+        }
+      },
+      "RegisterRequest": {
+        "type": "object",
+        "required": ["name", "email", "password"],
+        "properties": {
+          "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+          "email": { "type": "string", "format": "email" },
+          "password": { "type": "string", "minLength": 6, "maxLength": 128 }
+        }
+      },
+      "LoginRequest": {
+        "type": "object",
+        "required": ["email", "password"],
+        "properties": {
+          "email": { "type": "string", "format": "email" },
+          "password": { "type": "string" }
+        }
+      },
+      "AuthSuccessResponse": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean", "example": true },
+          "message": { "type": "string" },
+          "token": { "type": "string" },
+          "user": {
+            "$ref": "#/components/schemas/UserResponse"
+          }
+        }
+      },
+      "UserResponse": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "email": { "type": "string" },
+          "role": { "type": "string", "enum": ["admin", "organizer", "scanner", "attendee"] },
+          "createdAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "Event": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "date": { "type": "string", "format": "date-time" },
+          "location": { "type": "string" },
+          "price": { "type": "number" },
+          "quota": { "type": "integer" },
+          "bookedCount": { "type": "integer" },
+          "status": { "type": "string", "enum": ["draft", "active", "completed", "cancelled"] },
+          "organizerId": { "type": "string" },
+          "createdAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "CreateEventRequest": {
+        "type": "object",
+        "required": ["title", "date", "location", "price", "quota"],
+        "properties": {
+          "title": { "type": "string", "minLength": 3, "maxLength": 200 },
+          "description": { "type": "string" },
+          "date": { "type": "string", "format": "date-time" },
+          "location": { "type": "string", "minLength": 3 },
+          "price": { "type": "number", "minimum": 0 },
+          "quota": { "type": "integer", "minimum": 1 }
+        }
+      },
+      "Ticket": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "ticketCode": { "type": "string" },
+          "eventId": { "type": "string" },
+          "eventTitle": { "type": "string" },
+          "userId": { "type": "string" },
+          "customerName": { "type": "string" },
+          "customerEmail": { "type": "string" },
+          "customerPhone": { "type": "string" },
+          "qrCodePayload": { "type": "string" },
+          "status": { "type": "string", "enum": ["valid", "used", "cancelled", "refunded"] },
+          "usedAt": { "type": "string", "format": "date-time", "nullable": true },
+          "usedByName": { "type": "string", "nullable": true },
+          "createdAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "CreateTicketRequest": {
+        "type": "object",
+        "required": ["eventId", "customerName", "customerEmail"],
+        "properties": {
+          "eventId": { "type": "string" },
+          "customerName": { "type": "string", "minLength": 2 },
+          "customerEmail": { "type": "string", "format": "email" },
+          "customerPhone": { "type": "string" }
+        }
+      },
+      "VerifyTicketRequest": {
+        "type": "object",
+        "required": ["payload"],
+        "properties": {
+          "payload": {
+            "type": "string",
+            "description": "Raw string dari hasil scan QR code tiket (format JSON terenkripsi atau token HMAC)"
+          },
+          "notes": { "type": "string" }
+        }
+      },
+      "VerifySuccessResponse": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean", "example": true },
+          "verdict": { "type": "string", "example": "SUCCESS" },
+          "message": { "type": "string", "example": "Tiket valid dan berhasil check-in" },
+          "ticket": { "$ref": "#/components/schemas/Ticket" },
+          "scannedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "VerifyConflictResponse": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean", "example": false },
+          "verdict": { "type": "string", "example": "ALREADY_USED" },
+          "error": { "type": "string", "example": "Tiket ini sudah pernah digunakan sebelumnya" },
+          "ticketCode": { "type": "string" },
+          "usedAt": { "type": "string", "format": "date-time" },
+          "usedByName": { "type": "string" }
+        }
+      },
+      "SyncOfflineRequest": {
+        "type": "object",
+        "required": ["scans"],
+        "properties": {
+          "scans": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["idempotencyKey", "payload", "scannedAt"],
+              "properties": {
+                "idempotencyKey": { "type": "string" },
+                "payload": { "type": "string" },
+                "scannedAt": { "type": "string", "format": "date-time" }
+              }
+            }
+          }
+        }
+      },
+      "SyncOfflineResponse": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean", "example": true },
+          "syncedCount": { "type": "integer" },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "idempotencyKey": { "type": "string" },
+                "status": { "type": "string", "enum": ["SUCCESS", "DUPLICATE", "INVALID", "ERROR"] },
+                "message": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "AuditLog": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "userId": { "type": "string" },
+          "action": { "type": "string" },
+          "resource": { "type": "string" },
+          "resourceId": { "type": "string" },
+          "status": { "type": "string" },
+          "ipAddress": { "type": "string" },
+          "details": { "type": "string" },
+          "createdAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "StandardError": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean", "example": false },
+          "error": { "type": "string" },
+          "code": { "type": "string" },
+          "details": { "type": "object" }
+        }
+      }
+    },
+    "responses": {
+      "BadRequestError": {
+        "description": "Parameter permintaan tidak valid",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/StandardError" }
+          }
+        }
+      },
+      "UnauthorizedError": {
+        "description": "Autentikasi gagal atau token tidak disediakan",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/StandardError" }
+          }
+        }
+      },
+      "ForbiddenError": {
+        "description": "Akses ditolak, peran pengguna tidak mencukupi (Broken Access Control Prevention)",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/StandardError" }
+          }
+        }
+      },
+      "NotFoundError": {
+        "description": "Entitas data tidak ditemukan",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/StandardError" }
+          }
+        }
+      },
+      "ConflictError": {
+        "description": "Konflik data (misal: email duplikat atau kuota habis)",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/StandardError" }
+          }
+        }
+      },
+      "RateLimitError": {
+        "description": "Batas frekuensi permintaan terlampaui",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/StandardError" }
+          }
+        }
+      }
+    }
+  }
+}

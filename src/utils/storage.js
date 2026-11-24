@@ -4,7 +4,9 @@ import { INITIAL_MEDICINES, DEFAULT_PRINTER_SETTINGS, DEFAULT_FIELD_SCHEMA } fro
 const STORAGE_KEYS = {
   MEDICINES: 'etiket_medicines',
   CALIBRATION: 'etiket_calibration',
-  TEMPLATE: 'etiket_template'
+  TEMPLATE: 'etiket_template',
+  LOGBOOK: 'etiket_research_logbook',
+  QUEUE_CHECKPOINT: 'etiket_queue_checkpoint'
 };
 
 /**
@@ -31,7 +33,6 @@ export async function getMedicines() {
     if (Array.isArray(data) && data.length > 0) {
       return data;
     }
-    // Inisialisasi awal dengan data obat Indonesia umum
     await set(STORAGE_KEYS.MEDICINES, INITIAL_MEDICINES);
     return INITIAL_MEDICINES;
   } catch (err) {
@@ -64,7 +65,6 @@ export async function getCalibration() {
       await set(STORAGE_KEYS.CALIBRATION, defaultCalib);
       return defaultCalib;
     }
-    // Merge dengan default jika ada field baru dari appConfig
     return {
       printer: { ...defaultCalib.printer, ...(calib.printer || {}) },
       fields: {
@@ -130,20 +130,103 @@ export async function removeTemplate() {
 }
 
 /**
- * Backup seluruh data: obat, kalibrasi, dan template ke file JSON siap unduh
+ * Mengambil seluruh logbook penelitian dari IndexedDB
+ */
+export async function getResearchLogbook() {
+  try {
+    const data = await get(STORAGE_KEYS.LOGBOOK);
+    return Array.isArray(data) ? data : [];
+  } catch (err) {
+    console.error('Gagal membaca logbook riset:', err);
+    return [];
+  }
+}
+
+/**
+ * Menambahkan catatan etiket yang berhasil dicetak ke logbook riset
+ */
+export async function appendResearchLogbook(entries) {
+  try {
+    const current = await getResearchLogbook();
+    const newItems = Array.isArray(entries) ? entries : [entries];
+    const updated = [...newItems, ...current].slice(0, 500);
+    await set(STORAGE_KEYS.LOGBOOK, updated);
+    return updated;
+  } catch (err) {
+    console.error('Gagal menyimpan logbook riset:', err);
+    return [];
+  }
+}
+
+/**
+ * Membersihkan logbook penelitian
+ */
+export async function clearResearchLogbook() {
+  try {
+    await del(STORAGE_KEYS.LOGBOOK);
+    return true;
+  } catch (err) {
+    console.error('Gagal membersihkan logbook:', err);
+    return false;
+  }
+}
+
+/**
+ * Menyimpan checkpoint antrean cetak agar tidak hilang saat browser refresh / ganti kertas
+ */
+export async function saveQueueCheckpoint(queue) {
+  try {
+    await set(STORAGE_KEYS.QUEUE_CHECKPOINT, queue);
+    return true;
+  } catch (err) {
+    console.error('Gagal menyimpan checkpoint antrean:', err);
+    return false;
+  }
+}
+
+/**
+ * Mengambil checkpoint antrean cetak tersimpan
+ */
+export async function getQueueCheckpoint() {
+  try {
+    const data = await get(STORAGE_KEYS.QUEUE_CHECKPOINT);
+    return Array.isArray(data) ? data : [];
+  } catch (err) {
+    console.error('Gagal membaca checkpoint antrean:', err);
+    return [];
+  }
+}
+
+/**
+ * Membersihkan checkpoint antrean cetak
+ */
+export async function clearQueueCheckpoint() {
+  try {
+    await del(STORAGE_KEYS.QUEUE_CHECKPOINT);
+    return true;
+  } catch (err) {
+    console.error('Gagal membersihkan checkpoint antrean:', err);
+    return false;
+  }
+}
+
+/**
+ * Backup seluruh data: obat, kalibrasi, template, dan logbook riset ke JSON siap unduh
  */
 export async function exportAllData() {
   const medicines = await getMedicines();
   const calibration = await getCalibration();
   const template = await getTemplate();
+  const logbook = await getResearchLogbook();
 
   const backupPayload = {
     appName: 'EtiketCepat',
-    version: '1.0.0',
+    version: '1.1.0',
     exportTimestamp: new Date().toISOString(),
     medicines,
     calibration,
-    template
+    template,
+    logbook
   };
 
   const jsonString = JSON.stringify(backupPayload, null, 2);
@@ -158,7 +241,6 @@ export async function exportAllData() {
   link.click();
   document.body.removeChild(link);
 
-  // Bersihkan URL objek untuk mencegah memory leak
   setTimeout(() => {
     URL.revokeObjectURL(downloadUrl);
   }, 1000);
@@ -197,6 +279,10 @@ export async function importAllData(jsonStringOrObject) {
     } else {
       await removeTemplate();
     }
+  }
+
+  if (Array.isArray(data.logbook)) {
+    await set(STORAGE_KEYS.LOGBOOK, data.logbook);
   }
 
   return {
