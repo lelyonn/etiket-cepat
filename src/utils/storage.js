@@ -1,0 +1,208 @@
+import { get, set, del } from 'idb-keyval';
+import { INITIAL_MEDICINES, DEFAULT_PRINTER_SETTINGS, DEFAULT_FIELD_SCHEMA } from '../config/appConfig';
+
+const STORAGE_KEYS = {
+  MEDICINES: 'etiket_medicines',
+  CALIBRATION: 'etiket_calibration',
+  TEMPLATE: 'etiket_template'
+};
+
+/**
+ * Mendapatkan daftar kalibrasi bawaan dari appConfig
+ */
+export function getDefaultCalibration() {
+  const fields = {};
+  DEFAULT_FIELD_SCHEMA.forEach(f => {
+    fields[f.key] = { ...f.defaultPrint };
+  });
+
+  return {
+    printer: { ...DEFAULT_PRINTER_SETTINGS },
+    fields
+  };
+}
+
+/**
+ * Mengambil daftar master obat dari IndexedDB
+ */
+export async function getMedicines() {
+  try {
+    const data = await get(STORAGE_KEYS.MEDICINES);
+    if (Array.isArray(data) && data.length > 0) {
+      return data;
+    }
+    // Inisialisasi awal dengan data obat Indonesia umum
+    await set(STORAGE_KEYS.MEDICINES, INITIAL_MEDICINES);
+    return INITIAL_MEDICINES;
+  } catch (err) {
+    console.error('Gagal membaca data obat dari IndexedDB:', err);
+    return INITIAL_MEDICINES;
+  }
+}
+
+/**
+ * Menyimpan daftar master obat ke IndexedDB
+ */
+export async function saveMedicines(medicines) {
+  try {
+    await set(STORAGE_KEYS.MEDICINES, medicines);
+    return true;
+  } catch (err) {
+    console.error('Gagal menyimpan data obat:', err);
+    throw err;
+  }
+}
+
+/**
+ * Mengambil kalibrasi posisi dan printer dari IndexedDB
+ */
+export async function getCalibration() {
+  try {
+    const calib = await get(STORAGE_KEYS.CALIBRATION);
+    const defaultCalib = getDefaultCalibration();
+    if (!calib) {
+      await set(STORAGE_KEYS.CALIBRATION, defaultCalib);
+      return defaultCalib;
+    }
+    // Merge dengan default jika ada field baru dari appConfig
+    return {
+      printer: { ...defaultCalib.printer, ...(calib.printer || {}) },
+      fields: {
+        ...defaultCalib.fields,
+        ...(calib.fields || {})
+      }
+    };
+  } catch (err) {
+    console.error('Gagal membaca kalibrasi:', err);
+    return getDefaultCalibration();
+  }
+}
+
+/**
+ * Menyimpan kalibrasi posisi dan printer ke IndexedDB
+ */
+export async function saveCalibration(calibration) {
+  try {
+    await set(STORAGE_KEYS.CALIBRATION, calibration);
+    return true;
+  } catch (err) {
+    console.error('Gagal menyimpan kalibrasi:', err);
+    throw err;
+  }
+}
+
+/**
+ * Mengambil data template latar PNG (data URL base64)
+ */
+export async function getTemplate() {
+  try {
+    return await get(STORAGE_KEYS.TEMPLATE);
+  } catch (err) {
+    console.error('Gagal membaca template latar:', err);
+    return null;
+  }
+}
+
+/**
+ * Menyimpan data template latar PNG
+ */
+export async function saveTemplate(dataUrl) {
+  try {
+    await set(STORAGE_KEYS.TEMPLATE, dataUrl);
+    return true;
+  } catch (err) {
+    console.error('Gagal menyimpan template:', err);
+    throw err;
+  }
+}
+
+/**
+ * Menghapus data template latar PNG
+ */
+export async function removeTemplate() {
+  try {
+    await del(STORAGE_KEYS.TEMPLATE);
+    return true;
+  } catch (err) {
+    console.error('Gagal menghapus template:', err);
+    throw err;
+  }
+}
+
+/**
+ * Backup seluruh data: obat, kalibrasi, dan template ke file JSON siap unduh
+ */
+export async function exportAllData() {
+  const medicines = await getMedicines();
+  const calibration = await getCalibration();
+  const template = await getTemplate();
+
+  const backupPayload = {
+    appName: 'EtiketCepat',
+    version: '1.0.0',
+    exportTimestamp: new Date().toISOString(),
+    medicines,
+    calibration,
+    template
+  };
+
+  const jsonString = JSON.stringify(backupPayload, null, 2);
+  const blob = new Blob([jsonString], { type: 'application/json' });
+  const downloadUrl = URL.createObjectURL(blob);
+  
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const link = document.createElement('a');
+  link.href = downloadUrl;
+  link.download = `EtiketCepat_Backup_${dateStr}.json`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+
+  // Bersihkan URL objek untuk mencegah memory leak
+  setTimeout(() => {
+    URL.revokeObjectURL(downloadUrl);
+  }, 1000);
+
+  return { success: true, count: medicines.length };
+}
+
+/**
+ * Memulihkan seluruh data dari file backup JSON
+ */
+export async function importAllData(jsonStringOrObject) {
+  let data = jsonStringOrObject;
+  if (typeof jsonStringOrObject === 'string') {
+    try {
+      data = JSON.parse(jsonStringOrObject);
+    } catch {
+      throw new Error('Format JSON tidak valid.');
+    }
+  }
+
+  if (!data || typeof data !== 'object') {
+    throw new Error('Data backup tidak valid.');
+  }
+
+  if (Array.isArray(data.medicines)) {
+    await saveMedicines(data.medicines);
+  }
+
+  if (data.calibration && typeof data.calibration === 'object') {
+    await saveCalibration(data.calibration);
+  }
+
+  if (data.template !== undefined) {
+    if (data.template) {
+      await saveTemplate(data.template);
+    } else {
+      await removeTemplate();
+    }
+  }
+
+  return {
+    success: true,
+    medicineCount: Array.isArray(data.medicines) ? data.medicines.length : 0,
+    hasCalibration: !!data.calibration,
+    hasTemplate: !!data.template
+  };
+}
