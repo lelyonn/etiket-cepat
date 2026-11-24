@@ -23,7 +23,10 @@ import {
   ChevronDown,
   ChevronUp,
   Sparkles,
-  RefreshCw
+  RefreshCw,
+  Sliders,
+  Users,
+  BookmarkPlus
 } from 'lucide-react';
 import { renderLabel, canvasToMonochromeBitmap, renderBatchStripPng } from '../utils/labelRenderer';
 import {
@@ -38,13 +41,18 @@ import {
   appendResearchLogbook,
   saveQueueCheckpoint,
   getQueueCheckpoint,
-  clearQueueCheckpoint
+  clearQueueCheckpoint,
+  getCustomPresets,
+  saveCustomPresets,
+  getSharedRoom
 } from '../utils/storage';
 import BatchPatientModal from './BatchPatientModal';
 import ResearchLogbookModal from './ResearchLogbookModal';
+import ManagePresetsModal from './ManagePresetsModal';
+import SharedRoomModal from './SharedRoomModal';
 
-// Preset cepat obat riset (1-tap autofill untuk menghemat waktu Kiara)
-const RESEARCH_PRESETS = [
+// Preset bawaan default jika pengguna belum menyesuaikan
+const DEFAULT_RESEARCH_PRESETS = [
   {
     label: 'Paracetamol 500mg',
     namaObat: 'Paracetamol 500mg',
@@ -78,20 +86,20 @@ const RESEARCH_PRESETS = [
     catatan: 'Kontrol Tekanan Darah'
   },
   {
-    label: 'Antasida DOEN',
-    namaObat: 'Antasida DOEN',
-    jenisSediaan: 'Tablet Kunyah',
-    aturanPakai: '3 x 1 Sehari',
-    waktuMinum: '1 Jam Sebelum Makan',
-    catatan: 'Dikunyah halus'
+    label: 'Salep Gentamicin',
+    namaObat: 'Gentamicin Salep Kulit 0.1%',
+    jenisSediaan: 'Salep',
+    aturanPakai: '2 x 1 Sehari',
+    waktuMinum: 'Oleskan tipis',
+    catatan: 'Obat Luar - Bersihkan luka dahulu'
   },
   {
-    label: 'Cetirizine 10mg',
-    namaObat: 'Cetirizine 10mg',
-    jenisSediaan: 'Tablet',
-    aturanPakai: '1 x 1 Malam',
-    waktuMinum: 'Sebelum Tidur',
-    catatan: 'Bila gatal / alergi'
+    label: 'Tetes Mata Cendo',
+    namaObat: 'Cendo Cenchol Tetes Mata',
+    jenisSediaan: 'Tetes Mata',
+    aturanPakai: '3 x 1 Tetes',
+    waktuMinum: 'Teteskan pada mata kanan/kiri',
+    catatan: 'Obat Luar - Jangan ditelan'
   }
 ];
 
@@ -103,12 +111,13 @@ export default function PrintTab({
   queue,
   setQueue
 }) {
-  // Informasi Header Stiker (Pasien & Resep)
+  // Informasi Header Stiker (Pasien, Resep, & Standar Obat Dalam/Luar)
   const [headerData, setHeaderData] = useState({
     instansi: 'INSTALASI FARMASI',
     namaPasien: '',
     noResep: '',
-    tanggal: new Date().toLocaleDateString('id-ID')
+    tanggal: new Date().toLocaleDateString('id-ID'),
+    tipeEtiket: 'dalam' // 'dalam' = Etiket Putih | 'luar' = Inverted Black Banner
   });
 
   const [labelMedicines, setLabelMedicines] = useState([]);
@@ -132,6 +141,10 @@ export default function PrintTab({
   const [isMonochromePreview, setIsMonochromePreview] = useState(true);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
 
+  // Preset obat kustom yang bisa diedit langsung
+  const [customPresets, setCustomPresets] = useState(DEFAULT_RESEARCH_PRESETS);
+  const [currentRoom, setCurrentRoom] = useState('');
+
   // Kontrol cetak bertingkat (Staggered loop)
   const [isPrinting, setIsPrinting] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
@@ -139,9 +152,11 @@ export default function PrintTab({
   const [activePrintingIndex, setActivePrintingIndex] = useState(-1);
   const [activeBleSession, setActiveBleSession] = useState(null);
 
-  // Modal batch & logbook
+  // Modals
   const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
   const [isLogbookModalOpen, setIsLogbookModalOpen] = useState(false);
+  const [isPresetModalOpen, setIsPresetModalOpen] = useState(false);
+  const [isRoomModalOpen, setIsRoomModalOpen] = useState(false);
 
   // Log status konsol
   const [statusLogs, setStatusLogs] = useState([
@@ -158,24 +173,33 @@ export default function PrintTab({
   const pauseRequestedRef = useRef(false);
   const abortControllerRef = useRef(null);
 
-  // Muat checkpoint antrean jika ada di IndexedDB
+  // Muat preset kustom, room, & checkpoint dari IndexedDB
   useEffect(() => {
-    async function restoreCheckpoint() {
+    async function loadInitialPresetsAndState() {
+      const savedPresets = await getCustomPresets();
+      if (savedPresets && savedPresets.length > 0) {
+        setCustomPresets(savedPresets);
+      }
+      const savedRoom = await getSharedRoom();
+      if (savedRoom) {
+        setCurrentRoom(savedRoom);
+      }
+
       if (queue.length === 0) {
-        const saved = await getQueueCheckpoint();
-        if (saved && saved.length > 0) {
-          setQueue(saved);
+        const savedQueue = await getQueueCheckpoint();
+        if (savedQueue && savedQueue.length > 0) {
+          setQueue(savedQueue);
           addLog({
             level: 'info',
-            text: `Memulihkan antrean tersimpan (${saved.length} stiker).`
+            text: `Memulihkan antrean tersimpan (${savedQueue.length} stiker).`
           });
         }
       }
     }
-    restoreCheckpoint();
+    loadInitialPresetsAndState();
   }, []);
 
-  // Simpan checkpoint setiap kali antrean berubah
+  // Simpan checkpoint antrean
   useEffect(() => {
     if (queue.length > 0) {
       saveQueueCheckpoint(queue);
@@ -233,7 +257,6 @@ export default function PrintTab({
     }));
   };
 
-  // Pilih dari autocomplete master obat
   const selectMedicineFromAutocomplete = (medicine) => {
     const newForm = { ...currentDrugForm };
     fieldSchema.forEach((f) => {
@@ -256,10 +279,47 @@ export default function PrintTab({
       catatan: preset.catatan
     }));
     setSearchQuery(preset.namaObat);
+
+    // Auto-toggle tipe etiket jika obat luar terdeteksi
+    const isLuar = (preset.catatan && preset.catatan.toLowerCase().includes('luar')) ||
+                   (preset.jenisSediaan && ['salep', 'tetes', 'krim', 'gel', 'lotion'].some(s => preset.jenisSediaan.toLowerCase().includes(s)));
+    if (isLuar) {
+      setHeaderData(prev => ({ ...prev, tipeEtiket: 'luar' }));
+    }
+
     addLog({
       level: 'info',
       text: `Preset diterapkan: ${preset.namaObat}`
     });
+  };
+
+  // Simpan form saat ini langsung menjadi preset baru
+  const handleSaveCurrentAsPreset = async () => {
+    if (!currentDrugForm.namaObat) {
+      alert('Isi nama obat terlebih dahulu untuk disimpan sebagai preset!');
+      return;
+    }
+    const label = prompt('Masukkan nama label untuk tombol cepat ini:', currentDrugForm.namaObat.slice(0, 20));
+    if (!label) return;
+
+    const newPresetObj = {
+      label: label.trim(),
+      namaObat: currentDrugForm.namaObat,
+      jenisSediaan: currentDrugForm.jenisSediaan || 'Tablet',
+      aturanPakai: currentDrugForm.aturanPakai || '3 x 1 Sehari',
+      waktuMinum: currentDrugForm.waktuMinum || 'Sesudah Makan',
+      catatan: currentDrugForm.catatan || ''
+    };
+
+    const updated = [...customPresets, newPresetObj];
+    setCustomPresets(updated);
+    await saveCustomPresets(updated);
+    addLog({ level: 'success', text: `Tombol preset "${label}" berhasil disimpan.` });
+  };
+
+  const handleSavePresetsList = async (newList) => {
+    setCustomPresets(newList);
+    await saveCustomPresets(newList);
   };
 
   const clearCurrentDrugForm = () => {
@@ -335,16 +395,14 @@ export default function PrintTab({
     setLabelMedicines([]);
     clearCurrentDrugForm();
 
-    // Redaksi privasi nama pasien di log
     const maskedPatient = headerData.namaPasien
       ? ` • Pasien: ${headerData.namaPasien.slice(0, 2)}***`
       : '';
     addLog({
       level: 'success',
-      text: `Stiker masuk antrean (${finalMedicines.length} obat${maskedPatient}).`
+      text: `Stiker masuk antrean (${headerData.tipeEtiket === 'luar' ? 'OBAT LUAR' : 'Obat Dalam'}${maskedPatient}).`
     });
 
-    // Reset nama pasien & resep agar siap untuk pasien berikutnya
     setHeaderData((prev) => ({
       ...prev,
       namaPasien: '',
@@ -356,7 +414,7 @@ export default function PrintTab({
     setQueue((prev) => [...prev, ...newItems]);
     addLog({
       level: 'success',
-      text: `Berhasil menambahkan ${newItems.length} etiket dari berkas spreadsheet!`
+      text: `Berhasil menambahkan ${newItems.length} etiket dari spreadsheet!`
     });
   };
 
@@ -382,9 +440,9 @@ export default function PrintTab({
     addLog({ level: 'info', text: 'Seluruh antrean cetak telah dikosongkan.' });
   };
 
-  // Purge Session (Selesai Sesi Penelitian & Hapus Privasi Pasien)
+  // Selesai Sesi Penelitian & Bersihkan Data Privasi Pasien
   const handlePurgeSession = async () => {
-    if (!window.confirm('Selesaikan sesi penelitian? Seluruh data antrean dan identitas pasien akan dihapus permanen dari memori HP.')) {
+    if (!window.confirm('Selesaikan sesi penelitian? Seluruh antrean dan identitas pasien akan dihapus permanen dari memori HP.')) {
       return;
     }
     setQueue([]);
@@ -395,7 +453,8 @@ export default function PrintTab({
       instansi: 'INSTALASI FARMASI',
       namaPasien: '',
       noResep: '',
-      tanggal: new Date().toLocaleDateString('id-ID')
+      tanggal: new Date().toLocaleDateString('id-ID'),
+      tipeEtiket: 'dalam'
     });
     setStatusLogs([
       {
@@ -448,13 +507,11 @@ export default function PrintTab({
       for (let i = 0; i < totalItems; i++) {
         const item = queue[i];
 
-        // Lewati item yang sudah selesai tercetak sebelumnya
         if (item.status === 'done') {
           processedCount++;
           continue;
         }
 
-        // Cek jika operator menekan tombol Pause (misal untuk ganti roll kertas)
         if (pauseRequestedRef.current) {
           addLog({
             level: 'warn',
@@ -489,7 +546,6 @@ export default function PrintTab({
             abortControllerRef.current.signal
           );
 
-          // Jeda pendinginan aman antar-etiket (mencegah TPH overheat)
           if (!isLastInQueue) {
             const delay = i > 0 && i % 10 === 0 ? 5000 : 2000;
             if (delay > 2000) {
@@ -499,13 +555,12 @@ export default function PrintTab({
           }
         }
 
-        // Tandai item berhasil dicetak
         setQueue((prev) =>
           prev.map((q, idx) => (idx === i ? { ...q, status: 'done' } : q))
         );
         processedCount++;
 
-        // Catat ke Logbook Riset secara otomatis
+        // Catat ke Logbook Riset
         const meds = item.data?.medicines || [];
         const logEntries = meds.map((m) => ({
           id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -548,7 +603,7 @@ export default function PrintTab({
     addLog({ level: 'warn', text: 'Meminta jeda cetak setelah etiket aktif selesai...' });
   };
 
-  // Cetak Serial COM Port (Alternatif Cepat Kabel)
+  // Cetak Serial COM Port
   const handlePrintSerial = async () => {
     if (queue.length === 0) return;
     setIsPrinting(true);
@@ -602,26 +657,50 @@ export default function PrintTab({
     }
   };
 
-  // Hitung jumlah etiket tersisa
   const pendingCount = queue.filter((q) => q.status !== 'done').length;
   const doneCount = queue.filter((q) => q.status === 'done').length;
 
   return (
     <div className="space-y-4 pb-24 lg:pb-0">
-      {/* BAR SPEED-DIAL PRESETS RISET KIARA (1-TAP AUTOFILL) */}
+      {/* BAR SPEED-DIAL PRESETS RISET KIARA (DAPAT DIEDIT LANGSUNG) */}
       <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-xs">
         <div className="flex items-center justify-between mb-2">
-          <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5 uppercase tracking-wider">
-            <Sparkles className="w-3.5 h-3.5 text-blue-900" />
-            Pilihan Cepat Obat Riset (1-Tap Autofill)
-          </span>
-          <span className="text-[11px] text-slate-500 hidden sm:inline">
-            Klik untuk langsung mengisi seluruh kolom obat
-          </span>
+          <div className="flex items-center space-x-2">
+            <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5 uppercase tracking-wider">
+              <Sparkles className="w-3.5 h-3.5 text-blue-900" />
+              Pilihan Cepat Obat Riset (1-Tap Autofill)
+            </span>
+            {currentRoom && (
+              <span className="text-[10px] font-mono font-bold bg-blue-100 text-blue-900 px-2 py-0.5 rounded border border-blue-200">
+                Ruang: {currentRoom}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center space-x-1.5">
+            <button
+              type="button"
+              onClick={() => setIsRoomModalOpen(true)}
+              className="text-[11px] font-semibold text-blue-900 hover:text-blue-700 bg-blue-50 px-2.5 py-1 rounded-lg border border-blue-200 flex items-center gap-1 transition"
+              title="Sinkronisasi Ruang Riset Bersama"
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>Ruang Tim</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsPresetModalOpen(true)}
+              className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 px-2 py-1 rounded-lg border border-slate-200 flex items-center gap-1 transition"
+              title="Kelola Tombol Preset"
+            >
+              <Sliders className="w-3.5 h-3.5" />
+              <span>Kelola</span>
+            </button>
+          </div>
         </div>
 
         <div className="flex gap-2 overflow-x-auto pb-1 text-xs no-scrollbar">
-          {RESEARCH_PRESETS.map((preset, idx) => (
+          {customPresets.map((preset, idx) => (
             <button
               key={idx}
               type="button"
@@ -637,12 +716,12 @@ export default function PrintTab({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* KOLOM KIRI: FORMULIR INPUT */}
         <div className="lg:col-span-7 space-y-4">
-          {/* IDENTITAS PASIEN & RESEP */}
+          {/* IDENTITAS PASIEN, RESEP & TOGGLE STANDAR OBAT LUAR */}
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-3">
             <div className="flex items-center justify-between border-b border-slate-100 pb-2">
               <h2 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
                 <User className="w-3.5 h-3.5 text-blue-900" />
-                Identitas Pasien & Resep
+                Identitas Pasien & Standar Etiket
               </h2>
               <div className="flex items-center space-x-2">
                 <button
@@ -662,6 +741,37 @@ export default function PrintTab({
                 >
                   <BookOpen className="w-3.5 h-3.5 text-slate-600" />
                   <span className="hidden sm:inline">Logbook</span>
+                </button>
+              </div>
+            </div>
+
+            {/* TOGGLE STANDAR FARMASI: OBAT DALAM VS OBAT LUAR (INVERSI) */}
+            <div className="flex items-center justify-between p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs">
+              <span className="font-semibold text-slate-700">
+                Standar Etiket Farmasi:
+              </span>
+              <div className="flex items-center space-x-1.5">
+                <button
+                  type="button"
+                  onClick={() => setHeaderData({ ...headerData, tipeEtiket: 'dalam' })}
+                  className={`px-3 py-1 rounded text-xs font-bold transition ${
+                    headerData.tipeEtiket === 'dalam'
+                      ? 'bg-blue-900 text-white shadow-xs'
+                      : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  Obat Dalam (Putih)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHeaderData({ ...headerData, tipeEtiket: 'luar' })}
+                  className={`px-3 py-1 rounded text-xs font-bold transition ${
+                    headerData.tipeEtiket === 'luar'
+                      ? 'bg-slate-950 text-white shadow-xs'
+                      : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  Obat Luar (Inversi)
                 </button>
               </div>
             </div>
@@ -775,15 +885,28 @@ export default function PrintTab({
                   ? `Tambah Obat #${labelMedicines.length + 1} ke Kertas Ini`
                   : 'Rincian Obat & Dosis'}
               </h2>
-              {editingIndex >= 0 && (
-                <button
-                  type="button"
-                  onClick={clearCurrentDrugForm}
-                  className="text-[11px] text-rose-600 hover:underline"
-                >
-                  Batal Edit
-                </button>
-              )}
+              <div className="flex items-center space-x-2">
+                {currentDrugForm.namaObat && (
+                  <button
+                    type="button"
+                    onClick={handleSaveCurrentAsPreset}
+                    className="text-[11px] text-blue-800 hover:underline flex items-center gap-0.5"
+                    title="Simpan obat ini menjadi tombol chip preset"
+                  >
+                    <BookmarkPlus className="w-3.5 h-3.5" />
+                    <span>+ Jadi Preset</span>
+                  </button>
+                )}
+                {editingIndex >= 0 && (
+                  <button
+                    type="button"
+                    onClick={clearCurrentDrugForm}
+                    className="text-[11px] text-rose-600 hover:underline"
+                  >
+                    Batal Edit
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Autocomplete Pencarian */}
@@ -1011,6 +1134,7 @@ export default function PrintTab({
                   const labelData = item.data || item.values || {};
                   const meds = labelData.medicines || [labelData];
                   const patientName = labelData.header?.namaPasien;
+                  const isLuar = labelData.header?.tipeEtiket === 'luar';
                   const isDone = item.status === 'done';
                   const isPrintingThis = idx === activePrintingIndex && isPrinting;
 
@@ -1039,6 +1163,11 @@ export default function PrintTab({
                           <p className="font-bold text-slate-900 truncate">
                             #{idx + 1}. {patientName ? `Pasien: ${patientName}` : meds[0]?.namaObat || 'Etiket'}
                           </p>
+                          {isLuar && (
+                            <span className="text-[9px] bg-slate-900 text-white font-mono px-1 rounded uppercase">
+                              Luar
+                            </span>
+                          )}
                         </div>
                         <p className="text-[11px] text-slate-500 truncate pl-3.5">
                           {meds.map((m) => m.namaObat).filter(Boolean).join(', ')}
@@ -1254,17 +1383,35 @@ export default function PrintTab({
         </div>
       </div>
 
-      {/* MODAL IMPOR PASIEN SPREADSHEET */}
+      {/* MODALS */}
       <BatchPatientModal
         isOpen={isBatchModalOpen}
         onClose={() => setIsBatchModalOpen(false)}
         onImportToQueue={handleImportBatch}
       />
 
-      {/* MODAL LOGBOOK RISET PENELITIAN */}
       <ResearchLogbookModal
         isOpen={isLogbookModalOpen}
         onClose={() => setIsLogbookModalOpen(false)}
+      />
+
+      <ManagePresetsModal
+        isOpen={isPresetModalOpen}
+        onClose={() => setIsPresetModalOpen(false)}
+        presets={customPresets}
+        onSavePresets={handleSavePresetsList}
+        defaultPresets={DEFAULT_RESEARCH_PRESETS}
+      />
+
+      <SharedRoomModal
+        isOpen={isRoomModalOpen}
+        onClose={() => setIsRoomModalOpen(false)}
+        onDataUpdated={async () => {
+          const updatedPresets = await getCustomPresets();
+          if (updatedPresets) setCustomPresets(updatedPresets);
+          const savedRoom = await getSharedRoom();
+          setCurrentRoom(savedRoom);
+        }}
       />
     </div>
   );

@@ -6,7 +6,9 @@ const STORAGE_KEYS = {
   CALIBRATION: 'etiket_calibration',
   TEMPLATE: 'etiket_template',
   LOGBOOK: 'etiket_research_logbook',
-  QUEUE_CHECKPOINT: 'etiket_queue_checkpoint'
+  QUEUE_CHECKPOINT: 'etiket_queue_checkpoint',
+  CUSTOM_PRESETS: 'etiket_custom_presets',
+  SHARED_ROOM: 'etiket_shared_room'
 };
 
 /**
@@ -211,22 +213,75 @@ export async function clearQueueCheckpoint() {
 }
 
 /**
- * Backup seluruh data: obat, kalibrasi, template, dan logbook riset ke JSON siap unduh
+ * Mengambil Custom Preset Obat Riset Kiara (bisa diedit langsung dari UI)
+ */
+export async function getCustomPresets() {
+  try {
+    const data = await get(STORAGE_KEYS.CUSTOM_PRESETS);
+    return Array.isArray(data) ? data : null;
+  } catch (err) {
+    console.error('Gagal membaca custom presets:', err);
+    return null;
+  }
+}
+
+/**
+ * Menyimpan Custom Preset Obat Riset Kiara
+ */
+export async function saveCustomPresets(presets) {
+  try {
+    await set(STORAGE_KEYS.CUSTOM_PRESETS, presets);
+    return true;
+  } catch (err) {
+    console.error('Gagal menyimpan custom presets:', err);
+    return false;
+  }
+}
+
+/**
+ * Mengambil Kode Ruang Riset Bersama (Shared Room)
+ */
+export async function getSharedRoom() {
+  try {
+    return (await get(STORAGE_KEYS.SHARED_ROOM)) || '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Menyimpan Kode Ruang Riset Bersama (Shared Room)
+ */
+export async function saveSharedRoom(room) {
+  try {
+    await set(STORAGE_KEYS.SHARED_ROOM, String(room || '').trim().toUpperCase());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Backup seluruh data ke JSON siap unduh
  */
 export async function exportAllData() {
   const medicines = await getMedicines();
   const calibration = await getCalibration();
   const template = await getTemplate();
   const logbook = await getResearchLogbook();
+  const customPresets = await getCustomPresets();
+  const sharedRoom = await getSharedRoom();
 
   const backupPayload = {
     appName: 'EtiketCepat',
-    version: '1.1.0',
+    version: '1.2.0',
     exportTimestamp: new Date().toISOString(),
     medicines,
     calibration,
     template,
-    logbook
+    logbook,
+    customPresets,
+    sharedRoom
   };
 
   const jsonString = JSON.stringify(backupPayload, null, 2);
@@ -283,6 +338,14 @@ export async function importAllData(jsonStringOrObject) {
 
   if (Array.isArray(data.logbook)) {
     await set(STORAGE_KEYS.LOGBOOK, data.logbook);
+  }
+
+  if (Array.isArray(data.customPresets)) {
+    await saveCustomPresets(data.customPresets);
+  }
+
+  if (data.sharedRoom) {
+    await saveSharedRoom(data.sharedRoom);
   }
 
   return {
