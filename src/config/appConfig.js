@@ -141,6 +141,10 @@ export const DEFAULT_PRINTER_SETTINGS = {
   tinggiCanvas: 384, // Lebar fisik roll thermal 48 mm (384 dot @ 203 DPI)
   autoHeightMulti: true, // Otomatis menyesuaikan panjang label jika ada 2+ obat
   headerFontSize: 18, // Ukuran font sub-header Pasien & Tanggal
+  multiTitleFontSize: 20, // Ukuran font nama obat pada mode multi-obat
+  multiAturanFontSize: 18, // Ukuran font aturan pakai pada mode multi-obat
+  multiNoteFontSize: 15, // Ukuran font catatan pada mode multi-obat
+  multiItemSpacing: 5, // Jarak vertikal antar-obat pada mode multi-obat
   thresholdMonokrom: 140,
   feedLinesAkhir: 40,
   bleServiceUuid: '0000ff00-0000-1000-8000-00805f9b34fb',

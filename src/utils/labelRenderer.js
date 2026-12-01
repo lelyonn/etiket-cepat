@@ -300,6 +300,15 @@ export function renderLabel(
     });
   } else {
     // Mode Multi-Obat dalam 1 Kertas Landscape
+    const titleFontSize = calibration.printer?.multiTitleFontSize || 20;
+    const aturanFontSize = calibration.printer?.multiAturanFontSize || 18;
+    const noteFontSize = calibration.printer?.multiNoteFontSize || 15;
+    const itemSpacing = calibration.printer?.multiItemSpacing ?? 5;
+
+    const titleStep = Math.round(titleFontSize * 1.25);
+    const aturanStep = Math.round(aturanFontSize * 1.28);
+    const noteStep = Math.round(noteFontSize * 1.2);
+
     const hasPatientSubheader = Boolean(labelData.header?.namaPasien || labelData.header?.tanggal);
     const startY = (hasPatientSubheader ? (headerFontSize + 29) : 20) + instansiOffset + luarOffset;
     let currentY = startY;
@@ -309,26 +318,26 @@ export function renderLabel(
 
       // Nama Obat & Sediaan (Baris 1)
       ctx.fillStyle = '#000000';
-      ctx.font = 'bold 20px system-ui, -apple-system, sans-serif';
+      ctx.font = `bold ${titleFontSize}px system-ui, -apple-system, sans-serif`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
       const titleText = `${idx + 1}. ${med.namaObat}${med.jenisSediaan ? ` (${med.jenisSediaan})` : ''}`;
-      ctx.fillText(titleText, 18, currentY);
-      currentY += 25;
+      ctx.fillText(titleText, 18, currentY, width - 36);
+      currentY += titleStep;
 
       // Aturan Pakai & Waktu Minum (Baris 2)
-      ctx.font = 'bold 18px system-ui, -apple-system, sans-serif';
+      ctx.font = `bold ${aturanFontSize}px system-ui, -apple-system, sans-serif`;
       const aturanText = `${med.aturanPakai || '-'}  •  ${med.waktuMinum || '-'}`;
-      ctx.fillText(aturanText, 34, currentY);
-      currentY += 23;
+      ctx.fillText(aturanText, 34, currentY, width - 52);
+      currentY += aturanStep;
 
       // Catatan Obat jika ada (Baris 3)
       if (med.catatan) {
-        ctx.font = 'italic 15px system-ui, -apple-system, sans-serif';
+        ctx.font = `italic ${noteFontSize}px system-ui, -apple-system, sans-serif`;
         const noteLines = wrapText(ctx, `Ket: ${med.catatan}`, width - 52);
         noteLines.forEach((nLine) => {
           ctx.fillText(nLine, 34, currentY);
-          currentY += 18;
+          currentY += noteStep;
         });
       }
 
@@ -336,7 +345,7 @@ export function renderLabel(
 
       // Garis pemisah antar-obat (kecuali item terakhir)
       if (idx < meds.length - 1) {
-        currentY += 5;
+        currentY += itemSpacing;
         ctx.save();
         ctx.strokeStyle = '#000000';
         ctx.lineWidth = 1;
@@ -346,9 +355,9 @@ export function renderLabel(
         ctx.lineTo(width - 18, currentY);
         ctx.stroke();
         ctx.restore();
-        currentY += 9;
+        currentY += itemSpacing + 4;
       } else {
-        currentY += 8;
+        currentY += itemSpacing + 3;
       }
     });
   }

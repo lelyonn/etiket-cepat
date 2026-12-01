@@ -25,9 +25,10 @@ export default function CalibrationTab({
   const [localCalib, setLocalCalib] = useState(calibration);
   const [selectedFieldKey, setSelectedFieldKey] = useState(fieldSchema[0]?.key || 'namaObat');
   const [previewMode, setPreviewMode] = useState('single');
+  const [multiSampleCount, setMultiSampleCount] = useState(6);
   const [statusMessage, setStatusMessage] = useState(null);
 
-  // Sample data dengan 2 obat untuk menguji layout single & multi-obat sekaligus
+  // Sample data hingga 8 obat untuk menguji layout single & multi-obat
   const [sampleData, setSampleData] = useState({
     header: {
       instansi: '',
@@ -48,6 +49,48 @@ export default function CalibrationTab({
         aturanPakai: '3 x 1 Sehari',
         waktuMinum: 'Sesudah Makan',
         catatan: 'Habiskan (Antibiotik)'
+      },
+      {
+        namaObat: 'Cetirizine 10mg',
+        jenisSediaan: 'Tablet',
+        aturanPakai: '1 x 1 Sehari',
+        waktuMinum: 'Sebelum Tidur',
+        catatan: 'Bila gatal / alergi'
+      },
+      {
+        namaObat: 'Omeprazole 20mg',
+        jenisSediaan: 'Kapsul',
+        aturanPakai: '2 x 1 Sehari',
+        waktuMinum: 'Sebelum Makan',
+        catatan: 'Untuk lambung'
+      },
+      {
+        namaObat: 'Ambroxol 30mg',
+        jenisSediaan: 'Tablet',
+        aturanPakai: '3 x 1 Sehari',
+        waktuMinum: 'Sesudah Makan',
+        catatan: 'Pengencer dahak'
+      },
+      {
+        namaObat: 'Vitamin B Complex',
+        jenisSediaan: 'Tablet',
+        aturanPakai: '1 x 1 Sehari',
+        waktuMinum: 'Sesudah Makan',
+        catatan: ''
+      },
+      {
+        namaObat: 'Asam Mefenamat 500mg',
+        jenisSediaan: 'Kaplet',
+        aturanPakai: '3 x 1 Sehari',
+        waktuMinum: 'Sesudah Makan',
+        catatan: 'Bila nyeri'
+      },
+      {
+        namaObat: 'Antasida Doen',
+        jenisSediaan: 'Tablet',
+        aturanPakai: '3 x 1 Sehari',
+        waktuMinum: 'Sebelum Makan',
+        catatan: 'Kunyah dahulu'
       }
     ]
   });
@@ -64,7 +107,7 @@ export default function CalibrationTab({
       const previewData =
         previewMode === 'single'
           ? { ...sampleData, medicines: sampleData.medicines.slice(0, 1) }
-          : sampleData;
+          : { ...sampleData, medicines: sampleData.medicines.slice(0, multiSampleCount) };
       renderLabel(
         previewCanvasRef.current,
         previewData,
@@ -74,7 +117,7 @@ export default function CalibrationTab({
         true
       );
     }
-  }, [localCalib, fieldSchema, sampleData, templateImage, previewMode]);
+  }, [localCalib, fieldSchema, sampleData, templateImage, previewMode, multiSampleCount]);
 
   const showStatus = (text, type = 'success') => {
     setStatusMessage({ text, type });
@@ -361,10 +404,14 @@ export default function CalibrationTab({
           <div>
             <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
               <SlidersHorizontal className="w-3.5 h-3.5 text-blue-900" />
-              Kalibrasi Posisi & Font Dinamis (Per Kolom Skema)
+              {previewMode === 'single'
+                ? 'Kalibrasi Posisi & Font Dinamis (Obat Tunggal)'
+                : 'Kalibrasi Ukuran Font & Spasi (Multi-Obat)'}
             </h3>
             <p className="text-[11px] text-slate-500">
-              Pengaturan koordinat ini diterapkan saat mencetak etiket obat tunggal.
+              {previewMode === 'single'
+                ? 'Pengaturan koordinat ini diterapkan saat mencetak etiket obat tunggal.'
+                : 'Kecilkan ukuran font & jarak agar 6–8 obat muat dalam tinggi roll 48mm (384 px).'}
             </p>
           </div>
 
@@ -388,31 +435,52 @@ export default function CalibrationTab({
           </div>
         </div>
 
-        {/* Tab Field Skema */}
-        <div className="flex flex-wrap gap-1 border-b border-slate-100 pb-2">
-          {fieldSchema.map((field) => {
-            const isSelected = selectedFieldKey === field.key;
-            return (
+        {/* Tab Field Skema (Mode Tunggal) atau Pilihan Jumlah Obat (Mode Multi-Obat) */}
+        {previewMode === 'single' ? (
+          <div className="flex flex-wrap gap-1 border-b border-slate-100 pb-2">
+            {fieldSchema.map((field) => {
+              const isSelected = selectedFieldKey === field.key;
+              return (
+                <button
+                  key={field.key}
+                  type="button"
+                  onClick={() => setSelectedFieldKey(field.key)}
+                  className={`px-2.5 py-1 rounded text-xs font-semibold transition ${
+                    isSelected
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {field.label}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 pb-2 text-xs">
+            <span className="font-semibold text-slate-600">Simulasi Jumlah Obat:</span>
+            {[2, 4, 6, 8].map((count) => (
               <button
-                key={field.key}
+                key={count}
                 type="button"
-                onClick={() => setSelectedFieldKey(field.key)}
-                className={`px-2.5 py-1 rounded text-xs font-semibold transition ${
-                  isSelected
+                onClick={() => setMultiSampleCount(count)}
+                className={`px-2.5 py-1 rounded font-semibold transition ${
+                  multiSampleCount === count
                     ? 'bg-slate-900 text-white shadow-xs'
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
               >
-                {field.label}
+                {count} Obat
               </button>
-            );
-          })}
-        </div>
+            ))}
+          </div>
+        )}
 
-        {/* Slider Kolom Terpilih + Live Preview */}
+        {/* Slider Kolom Terpilih / Multi-Obat + Live Preview */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           <div className="lg:col-span-7 space-y-3 text-xs">
-            <div className="p-3 bg-slate-50 rounded border border-slate-200 space-y-3">
+            {previewMode === 'single' ? (
+              <div className="p-3 bg-slate-50 rounded border border-slate-200 space-y-3">
               <div className="flex justify-between items-center">
                 <span className="font-bold text-slate-900">
                   Kolom: {currentFieldSchema?.label}
@@ -540,6 +608,98 @@ export default function CalibrationTab({
                 />
               </div>
             </div>
+            ) : (
+            <div className="p-3 bg-slate-50 rounded border border-slate-200 space-y-3">
+              <div className="flex justify-between items-center">
+                <span className="font-bold text-slate-900">
+                  Tata Letak Multi-Obat (Roll 48mm / 384 px)
+                </span>
+                <span className="text-[11px] font-mono text-slate-500">
+                  {multiSampleCount} obat aktif
+                </span>
+              </div>
+
+              <div>
+                <div className="flex justify-between font-semibold text-slate-700 mb-1">
+                  <span>Ukuran Font Nama Obat & Sediaan</span>
+                  <span className="font-mono text-blue-900">
+                    {localCalib.printer?.multiTitleFontSize || 20} px
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={10}
+                  max={26}
+                  step={1}
+                  value={localCalib.printer?.multiTitleFontSize || 20}
+                  onChange={(e) =>
+                    handlePrinterPropChange('multiTitleFontSize', parseInt(e.target.value, 10))
+                  }
+                  className="w-full accent-blue-900"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between font-semibold text-slate-700 mb-1">
+                  <span>Ukuran Font Aturan Pakai & Waktu Minum</span>
+                  <span className="font-mono text-blue-900">
+                    {localCalib.printer?.multiAturanFontSize || 18} px
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={10}
+                  max={24}
+                  step={1}
+                  value={localCalib.printer?.multiAturanFontSize || 18}
+                  onChange={(e) =>
+                    handlePrinterPropChange('multiAturanFontSize', parseInt(e.target.value, 10))
+                  }
+                  className="w-full accent-blue-900"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between font-semibold text-slate-700 mb-1">
+                  <span>Ukuran Font Catatan</span>
+                  <span className="font-mono text-blue-900">
+                    {localCalib.printer?.multiNoteFontSize || 15} px
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={9}
+                  max={20}
+                  step={1}
+                  value={localCalib.printer?.multiNoteFontSize || 15}
+                  onChange={(e) =>
+                    handlePrinterPropChange('multiNoteFontSize', parseInt(e.target.value, 10))
+                  }
+                  className="w-full accent-blue-900"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between font-semibold text-slate-700 mb-1">
+                  <span>Jarak Vertikal Antar-Obat</span>
+                  <span className="font-mono text-blue-900">
+                    {localCalib.printer?.multiItemSpacing ?? 5} px
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={12}
+                  step={1}
+                  value={localCalib.printer?.multiItemSpacing ?? 5}
+                  onChange={(e) =>
+                    handlePrinterPropChange('multiItemSpacing', parseInt(e.target.value, 10))
+                  }
+                  className="w-full accent-blue-900"
+                />
+              </div>
+            </div>
+            )}
           </div>
 
           {/* Mini Canvas Preview */}
@@ -586,7 +746,7 @@ export default function CalibrationTab({
             <p className="text-[10px] text-slate-400">
               {previewMode === 'single'
                 ? 'Pratinjau 1-Bit Monokrom obat tunggal (Tn. Hendra Wijaya - 1 Obat).'
-                : 'Pratinjau 1-Bit Monokrom multi-obat (Tn. Hendra Wijaya - 2 Obat).'}
+                : `Pratinjau 1-Bit Monokrom multi-obat (Tn. Hendra Wijaya - ${multiSampleCount} Obat).`}
             </p>
           </div>
         </div>

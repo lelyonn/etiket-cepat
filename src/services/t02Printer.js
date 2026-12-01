@@ -147,7 +147,9 @@ export async function sendRasterToCharacteristic(characteristic, rasterPayload, 
       throw new Error('Pencetakan dibatalkan.');
     }
 
-    const chunk = rasterPayload.subarray(offset, Math.min(offset + chunkSize, totalBytes));
+    // Gunakan slice() (bukan subarray) agar setiap chunk punya ArrayBuffer sendiri (byteOffset = 0)
+    // untuk kompatibilitas bridge WKWebView seperti Bluefy di iOS.
+    const chunk = rasterPayload.slice(offset, Math.min(offset + chunkSize, totalBytes));
     if (characteristic.properties?.writeWithoutResponse && characteristic.writeValueWithoutResponse) {
       await characteristic.writeValueWithoutResponse(chunk);
     } else if (characteristic.properties?.write && characteristic.writeValueWithResponse) {
@@ -259,7 +261,9 @@ export async function printViaSerial(rasterPayload, config, onStatus = () => {})
     let sentBytes = 0;
 
     for (let offset = 0; offset < totalBytes; offset += chunkSize) {
-      const chunk = rasterPayload.subarray(offset, Math.min(offset + chunkSize, totalBytes));
+      // Gunakan slice() (bukan subarray) agar setiap chunk punya ArrayBuffer sendiri (byteOffset = 0)
+    // untuk kompatibilitas bridge WKWebView seperti Bluefy di iOS.
+    const chunk = rasterPayload.slice(offset, Math.min(offset + chunkSize, totalBytes));
       await writer.write(chunk);
       sentBytes += chunk.length;
 
