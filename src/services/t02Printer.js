@@ -132,8 +132,13 @@ export async function openBleSession(config, onStatus = () => {}) {
  * Mengirim satu payload etiket ke characteristic yang sudah terbuka
  */
 export async function sendRasterToCharacteristic(characteristic, rasterPayload, config, onProgress = () => {}, abortSignal = null) {
-  const chunkSize = config.bleChunkSize || 96;
-  const chunkDelay = config.bleChunkDelayMs || 15;
+  const isIosBle =
+    typeof navigator !== 'undefined' &&
+    /iPad|iPhone|iPod|Bluefy/i.test(navigator.userAgent || '');
+  const rawChunkSize = config.bleChunkSize || 96;
+  const rawChunkDelay = config.bleChunkDelayMs || 15;
+  const chunkSize = isIosBle ? Math.min(rawChunkSize, 20) : rawChunkSize;
+  const chunkDelay = isIosBle ? Math.max(rawChunkDelay, 20) : rawChunkDelay;
   const totalBytes = rasterPayload.length;
   let sentBytes = 0;
 
@@ -143,7 +148,9 @@ export async function sendRasterToCharacteristic(characteristic, rasterPayload, 
     }
 
     const chunk = rasterPayload.subarray(offset, Math.min(offset + chunkSize, totalBytes));
-    if (characteristic.properties?.write && characteristic.writeValueWithResponse) {
+    if (characteristic.properties?.writeWithoutResponse && characteristic.writeValueWithoutResponse) {
+      await characteristic.writeValueWithoutResponse(chunk);
+    } else if (characteristic.properties?.write && characteristic.writeValueWithResponse) {
       await characteristic.writeValueWithResponse(chunk);
     } else if (characteristic.writeValueWithoutResponse) {
       await characteristic.writeValueWithoutResponse(chunk);

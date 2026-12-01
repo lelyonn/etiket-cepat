@@ -168,6 +168,7 @@ export default function PrintTab({
   ]);
 
   const searchInputRef = useRef(null);
+  const isPrintingRef = useRef(false);
   const canvasRef = useRef(null);
   const logsEndRef = useRef(null);
   const pauseRequestedRef = useRef(false);
@@ -480,8 +481,9 @@ export default function PrintTab({
 
   // PENCETAKAN STAGGERED BLE (Aman Hardware & Bisa Resume saat Ganti Roll)
   const handlePrintBluetoothStaggered = async () => {
-    if (queue.length === 0 || isPrinting) return;
+    if (queue.length === 0 || isPrinting || isPrintingRef.current) return;
 
+    isPrintingRef.current = true;
     pauseRequestedRef.current = false;
     abortControllerRef.current = new AbortController();
     setIsPrinting(true);
@@ -535,6 +537,9 @@ export default function PrintTab({
 
         const copies = Math.max(1, parseInt(item.copies, 10) || 1);
         for (let c = 0; c < copies; c++) {
+          if (pauseRequestedRef.current) {
+            throw new Error('Pencetakan dibatalkan.');
+          }
           const isLastInQueue = i === totalItems - 1 && c === copies - 1;
           const payload = generateSingleLabelPacket(item, isLastInQueue);
 
@@ -587,20 +592,31 @@ export default function PrintTab({
       setIsPaused(false);
       setActivePrintingIndex(-1);
     } catch (err) {
-      addLog({ level: 'error', text: `Proses cetak terhenti: ${err.message}` });
-      setQueue((prev) =>
-        prev.map((q, idx) =>
-          idx === activePrintingIndex ? { ...q, status: 'failed' } : q
-        )
-      );
+      const isUserPause = pauseRequestedRef.current || err.message === 'Pencetakan dibatalkan.';
+      if (isUserPause) {
+        addLog({ level: 'warn', text: 'Pencetakan dijeda dan transmisi BLE dihentikan.' });
+        setQueue((prev) =>
+          prev.map((q) => (q.status === 'printing' ? { ...q, status: 'pending' } : q))
+        );
+        closeBleSession(session, addLog);
+        setActiveBleSession(null);
+      } else {
+        addLog({ level: 'error', text: `Proses cetak terhenti: ${err.message}` });
+        setQueue((prev) =>
+          prev.map((q) => (q.status === 'printing' ? { ...q, status: 'failed' } : q))
+        );
+      }
       setIsPaused(true);
       setIsPrinting(false);
+    } finally {
+      isPrintingRef.current = false;
     }
   };
 
   const handlePausePrint = () => {
     pauseRequestedRef.current = true;
-    addLog({ level: 'warn', text: 'Meminta jeda cetak setelah etiket aktif selesai...' });
+    abortControllerRef.current?.abort();
+    addLog({ level: 'warn', text: 'Menghentikan transmisi cetak...' });
   };
 
   // Cetak Serial COM Port
