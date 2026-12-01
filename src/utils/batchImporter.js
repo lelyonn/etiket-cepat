@@ -57,7 +57,7 @@ export async function parseSpreadsheetFile(file) {
  */
 export function mapRowsToQueue(rawRows, options = {}) {
   const {
-    instansi = 'INSTALASI FARMASI',
+    instansi = '',
     defaultDate = new Date().toLocaleDateString('id-ID'),
     groupByPatient = false
   } = options;

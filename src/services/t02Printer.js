@@ -19,8 +19,10 @@ export function buildEscPosRasterPayload(bitmap, width, height, feedLinesAkhir =
   const MAX_SLICE_HEIGHT = 255;
   const packets = [];
 
-  // 1. Inisialisasi printer: ESC @ (1B 40)
-  packets.push(new Uint8Array([0x1b, 0x40]));
+  // 1. Inisialisasi printer Phomemo T02 / ESC/POS
+  packets.push(new Uint8Array([0x1b, 0x40])); // ESC @
+  packets.push(new Uint8Array([0x1b, 0x61, 0x01])); // ESC a 1
+  packets.push(new Uint8Array([0x1f, 0x11, 0x02, 0x04])); // Header init Phomemo T02
 
   // 2. Potong bitmap menjadi blok-blok maksimal 255 baris
   for (let startRow = 0; startRow < height; startRow += MAX_SLICE_HEIGHT) {
@@ -47,11 +49,15 @@ export function buildEscPosRasterPayload(bitmap, width, height, feedLinesAkhir =
     packets.push(sliceData);
   }
 
-  // 3. Feed kertas akhir: ESC d n (1B 64 n)
+  // 3. Feed kertas akhir & penutup blok Phomemo T02
   const feedCount = Math.max(0, Math.min(255, parseInt(feedLinesAkhir, 10) || 40));
   if (feedCount > 0) {
     packets.push(new Uint8Array([0x1b, 0x64, feedCount]));
   }
+  packets.push(new Uint8Array([0x1f, 0x11, 0x08]));
+  packets.push(new Uint8Array([0x1f, 0x11, 0x0e]));
+  packets.push(new Uint8Array([0x1f, 0x11, 0x07]));
+  packets.push(new Uint8Array([0x1f, 0x11, 0x09]));
 
   // Gabungkan seluruh packet ke satu Uint8Array tunggal
   const totalLength = packets.reduce((acc, p) => acc + p.length, 0);
@@ -137,7 +143,9 @@ export async function sendRasterToCharacteristic(characteristic, rasterPayload, 
     }
 
     const chunk = rasterPayload.subarray(offset, Math.min(offset + chunkSize, totalBytes));
-    if (characteristic.writeValueWithoutResponse) {
+    if (characteristic.properties?.write && characteristic.writeValueWithResponse) {
+      await characteristic.writeValueWithResponse(chunk);
+    } else if (characteristic.writeValueWithoutResponse) {
       await characteristic.writeValueWithoutResponse(chunk);
     } else {
       await characteristic.writeValue(chunk);
@@ -259,6 +267,7 @@ export async function printViaSerial(rasterPayload, config, onStatus = () => {})
     }
 
     writer.releaseLock();
+    await sleep(300);
     onStatus({ level: 'success', text: 'Cetak via COM Port berhasil selesai!', progress: 100 });
     return { success: true, totalBytes };
   } catch (err) {

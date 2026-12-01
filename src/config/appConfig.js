@@ -4,10 +4,10 @@
  */
 
 export const DEFAULT_HEADER_CONFIG = {
-  instansi: 'INSTALASI FARMASI',
+  instansi: '',
   tampilkanPasien: true,
   tampilkanTanggal: true,
-  tampilkanNoResep: true
+  tampilkanNoResep: false
 };
 
 export const DEFAULT_FIELD_SCHEMA = [
@@ -27,11 +27,11 @@ export const DEFAULT_FIELD_SCHEMA = [
       'Amlodipine 5mg'
     ],
     defaultPrint: {
-      x: 16,
-      y: 38,
-      fontSize: 18,
+      x: 20,
+      y: 26,
+      fontSize: 28,
       fontWeight: 'bold',
-      maxWidth: 352,
+      maxWidth: 600,
       align: 'left',
       prefix: ''
     }
@@ -52,11 +52,11 @@ export const DEFAULT_FIELD_SCHEMA = [
       'Puyer'
     ],
     defaultPrint: {
-      x: 16,
+      x: 20,
       y: 66,
-      fontSize: 13,
+      fontSize: 18,
       fontWeight: 'normal',
-      maxWidth: 352,
+      maxWidth: 600,
       align: 'left',
       prefix: 'Sediaan: '
     }
@@ -76,11 +76,11 @@ export const DEFAULT_FIELD_SCHEMA = [
       '1 x 1 Malam Hari'
     ],
     defaultPrint: {
-      x: 16,
+      x: 20,
       y: 108,
-      fontSize: 22,
+      fontSize: 36,
       fontWeight: 'bold',
-      maxWidth: 352,
+      maxWidth: 600,
       align: 'left',
       prefix: ''
     }
@@ -100,11 +100,11 @@ export const DEFAULT_FIELD_SCHEMA = [
       'Tiap 8 Jam'
     ],
     defaultPrint: {
-      x: 16,
-      y: 148,
-      fontSize: 14,
+      x: 20,
+      y: 164,
+      fontSize: 22,
       fontWeight: 'bold',
-      maxWidth: 352,
+      maxWidth: 600,
       align: 'left',
       prefix: 'Waktu: '
     }
@@ -123,11 +123,11 @@ export const DEFAULT_FIELD_SCHEMA = [
       'Simpan di tempat sejuk'
     ],
     defaultPrint: {
-      x: 16,
-      y: 184,
-      fontSize: 12,
+      x: 20,
+      y: 206,
+      fontSize: 18,
       fontWeight: 'normal',
-      maxWidth: 352,
+      maxWidth: 600,
       align: 'left',
       prefix: 'Ket: '
     }
@@ -135,15 +135,18 @@ export const DEFAULT_FIELD_SCHEMA = [
 ];
 
 export const DEFAULT_PRINTER_SETTINGS = {
-  lebarCanvas: 384,
-  tinggiCanvas: 240,
+  version: 2,
+  orientasi: 'landscape',
+  lebarCanvas: 640, // Panjang stiker landscape (~80 mm @ 203 DPI)
+  tinggiCanvas: 384, // Lebar fisik roll thermal 48 mm (384 dot @ 203 DPI)
   autoHeightMulti: true, // Otomatis menyesuaikan panjang label jika ada 2+ obat
+  headerFontSize: 18, // Ukuran font sub-header Pasien & Tanggal
   thresholdMonokrom: 140,
   feedLinesAkhir: 40,
   bleServiceUuid: '0000ff00-0000-1000-8000-00805f9b34fb',
   bleWriteCharUuid: '0000ff02-0000-1000-8000-00805f9b34fb',
-  bleChunkSize: 96,
-  bleChunkDelayMs: 15,
+  bleChunkSize: 64,
+  bleChunkDelayMs: 10,
   serialBaudRate: 9600
 };
 

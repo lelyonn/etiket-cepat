@@ -28,7 +28,7 @@ import {
   Users,
   BookmarkPlus
 } from 'lucide-react';
-import { renderLabel, canvasToMonochromeBitmap, renderBatchStripPng } from '../utils/labelRenderer';
+import { renderLabel, canvasToMonochromeBitmap, rotateCanvasForThermalPrint, renderBatchStripPng } from '../utils/labelRenderer';
 import {
   buildEscPosRasterPayload,
   openBleSession,
@@ -111,9 +111,9 @@ export default function PrintTab({
   queue,
   setQueue
 }) {
-  // Informasi Header Stiker (Pasien, Resep, & Standar Obat Dalam/Luar)
+  // Informasi Header Stiker (Pasien & Standar Obat Dalam/Luar)
   const [headerData, setHeaderData] = useState({
-    instansi: 'INSTALASI FARMASI',
+    instansi: '',
     namaPasien: '',
     noResep: '',
     tanggal: new Date().toLocaleDateString('id-ID'),
@@ -450,7 +450,7 @@ export default function PrintTab({
     clearCurrentDrugForm();
     await clearQueueCheckpoint();
     setHeaderData({
-      instansi: 'INSTALASI FARMASI',
+      instansi: '',
       namaPasien: '',
       noResep: '',
       tanggal: new Date().toLocaleDateString('id-ID'),
@@ -465,17 +465,17 @@ export default function PrintTab({
     ]);
   };
 
-  // Helper untuk menghasilkan raster 1 etiket
+  // Helper untuk menghasilkan raster 1 etiket (rotasi 90° jika landscape agar pas 384px roll thermal)
   const generateSingleLabelPacket = (item, isLast) => {
     const tempCanvas = document.createElement('canvas');
-    const width = calibration.printer?.lebarCanvas || 384;
     const threshold = calibration.printer?.thresholdMonokrom || 140;
     const feedLines = isLast ? (calibration.printer?.feedLinesAkhir || 40) : 18;
     const labelPayload = item.data || item.values || item;
 
     renderLabel(tempCanvas, labelPayload, fieldSchema, calibration, templateImage, false);
-    const { bitmap } = canvasToMonochromeBitmap(tempCanvas, threshold);
-    return buildEscPosRasterPayload(bitmap, width, tempCanvas.height, feedLines);
+    const printCanvas = rotateCanvasForThermalPrint(tempCanvas);
+    const { bitmap } = canvasToMonochromeBitmap(printCanvas, threshold);
+    return buildEscPosRasterPayload(bitmap, printCanvas.width, printCanvas.height, feedLines);
   };
 
   // PENCETAKAN STAGGERED BLE (Aman Hardware & Bisa Resume saat Ganti Roll)
@@ -611,7 +611,6 @@ export default function PrintTab({
 
     try {
       const tempCanvas = document.createElement('canvas');
-      const width = calibration.printer?.lebarCanvas || 384;
       const threshold = calibration.printer?.thresholdMonokrom || 140;
       const allPackets = [];
 
@@ -619,11 +618,12 @@ export default function PrintTab({
         const copies = Math.max(1, parseInt(item.copies, 10) || 1);
         const labelPayload = item.data || item.values || item;
         renderLabel(tempCanvas, labelPayload, fieldSchema, calibration, templateImage, false);
-        const { bitmap } = canvasToMonochromeBitmap(tempCanvas, threshold);
+        const printCanvas = rotateCanvasForThermalPrint(tempCanvas);
+        const { bitmap } = canvasToMonochromeBitmap(printCanvas, threshold);
 
         for (let c = 0; c < copies; c++) {
           const isLast = itemIdx === queue.length - 1 && c === copies - 1;
-          const packet = buildEscPosRasterPayload(bitmap, width, tempCanvas.height, isLast ? 40 : 18);
+          const packet = buildEscPosRasterPayload(bitmap, printCanvas.width, printCanvas.height, isLast ? 40 : 18);
           allPackets.push(packet);
         }
       });
@@ -776,7 +776,7 @@ export default function PrintTab({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] font-semibold text-slate-700 mb-1">
                   Nama Pasien / Subjek
@@ -790,22 +790,6 @@ export default function PrintTab({
                   autoCorrect="off"
                   spellCheck="false"
                   maxLength={60}
-                  className="w-full px-3 py-2 text-base sm:text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-blue-900 font-medium"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  No. Resep / RM
-                </label>
-                <input
-                  type="text"
-                  value={headerData.noResep}
-                  onChange={(e) => setHeaderData({ ...headerData, noResep: e.target.value })}
-                  placeholder="Contoh: R/042"
-                  autoComplete="off"
-                  autoCorrect="off"
-                  spellCheck="false"
-                  maxLength={30}
                   className="w-full px-3 py-2 text-base sm:text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-blue-900 font-medium"
                 />
               </div>
@@ -1066,8 +1050,8 @@ export default function PrintTab({
               <div className="flex justify-center p-3 bg-slate-950 rounded-lg border border-slate-800 overflow-x-auto">
                 <canvas
                   ref={canvasRef}
-                  width={calibration.printer?.lebarCanvas || 384}
-                  height={calibration.printer?.tinggiCanvas || 240}
+                  width={calibration.printer?.lebarCanvas || 640}
+                  height={calibration.printer?.tinggiCanvas || 384}
                   className="block max-w-full h-auto bg-white border border-slate-300 shadow-sm"
                 />
               </div>

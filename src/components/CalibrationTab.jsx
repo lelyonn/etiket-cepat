@@ -24,14 +24,14 @@ export default function CalibrationTab({
 }) {
   const [localCalib, setLocalCalib] = useState(calibration);
   const [selectedFieldKey, setSelectedFieldKey] = useState(fieldSchema[0]?.key || 'namaObat');
+  const [previewMode, setPreviewMode] = useState('single');
   const [statusMessage, setStatusMessage] = useState(null);
 
   // Sample data dengan 2 obat untuk menguji layout single & multi-obat sekaligus
   const [sampleData, setSampleData] = useState({
     header: {
-      instansi: 'INSTALASI FARMASI',
+      instansi: '',
       namaPasien: 'Tn. Hendra Wijaya',
-      noResep: 'R/024',
       tanggal: '22/11/2026'
     },
     medicines: [
@@ -61,16 +61,20 @@ export default function CalibrationTab({
 
   useEffect(() => {
     if (previewCanvasRef.current) {
+      const previewData =
+        previewMode === 'single'
+          ? { ...sampleData, medicines: sampleData.medicines.slice(0, 1) }
+          : sampleData;
       renderLabel(
         previewCanvasRef.current,
-        sampleData,
+        previewData,
         fieldSchema,
         localCalib,
         templateImage,
         true
       );
     }
-  }, [localCalib, fieldSchema, sampleData, templateImage]);
+  }, [localCalib, fieldSchema, sampleData, templateImage, previewMode]);
 
   const showStatus = (text, type = 'success') => {
     setStatusMessage({ text, type });
@@ -264,23 +268,23 @@ export default function CalibrationTab({
           </h3>
 
           <div className="space-y-3 text-xs">
-            {/* Tinggi Stiker */}
+            {/* Panjang Stiker Landscape */}
             <div>
               <div className="flex justify-between font-bold text-slate-700 mb-1">
-                <span>Tinggi Stiker Dasar</span>
+                <span>Panjang Stiker Landscape (Tinggi Roll: 48 mm / 384 px)</span>
                 <span className="font-mono text-blue-900">
-                  {localCalib.printer?.tinggiCanvas || 240} px (~
-                  {Math.round(((localCalib.printer?.tinggiCanvas || 240) * 25.4) / 203)} mm)
+                  {localCalib.printer?.lebarCanvas || 640} px (~
+                  {Math.round(((localCalib.printer?.lebarCanvas || 640) * 25.4) / 203)} mm)
                 </span>
               </div>
               <input
                 type="range"
-                min={160}
-                max={360}
-                step={4}
-                value={localCalib.printer?.tinggiCanvas || 240}
+                min={480}
+                max={800}
+                step={8}
+                value={localCalib.printer?.lebarCanvas || 640}
                 onChange={(e) =>
-                  handlePrinterPropChange('tinggiCanvas', parseInt(e.target.value, 10))
+                  handlePrinterPropChange('lebarCanvas', parseInt(e.target.value, 10))
                 }
                 className="w-full accent-blue-900"
               />
@@ -322,6 +326,27 @@ export default function CalibrationTab({
                 value={localCalib.printer?.thresholdMonokrom || 140}
                 onChange={(e) =>
                   handlePrinterPropChange('thresholdMonokrom', parseInt(e.target.value, 10))
+                }
+                className="w-full accent-blue-900"
+              />
+            </div>
+
+            {/* Ukuran Font Header Pasien & Tanggal */}
+            <div>
+              <div className="flex justify-between font-bold text-slate-700 mb-1">
+                <span>Ukuran Font Header (Pasien & Tgl)</span>
+                <span className="font-mono text-blue-900">
+                  {localCalib.printer?.headerFontSize || 18} px
+                </span>
+              </div>
+              <input
+                type="range"
+                min={12}
+                max={28}
+                step={1}
+                value={localCalib.printer?.headerFontSize || 18}
+                onChange={(e) =>
+                  handlePrinterPropChange('headerFontSize', parseInt(e.target.value, 10))
                 }
                 className="w-full accent-blue-900"
               />
@@ -405,8 +430,8 @@ export default function CalibrationTab({
                 <input
                   type="range"
                   min={0}
-                  max={350}
-                  value={activeFieldConfig.x ?? 16}
+                  max={600}
+                  value={activeFieldConfig.x ?? 20}
                   onChange={(e) =>
                     handleFieldPropChange(selectedFieldKey, 'x', parseInt(e.target.value, 10))
                   }
@@ -422,7 +447,7 @@ export default function CalibrationTab({
                 <input
                   type="range"
                   min={0}
-                  max={localCalib.printer?.tinggiCanvas || 240}
+                  max={localCalib.printer?.tinggiCanvas || 384}
                   value={activeFieldConfig.y ?? 40}
                   onChange={(e) =>
                     handleFieldPropChange(selectedFieldKey, 'y', parseInt(e.target.value, 10))
@@ -438,9 +463,9 @@ export default function CalibrationTab({
                 </div>
                 <input
                   type="range"
-                  min={8}
-                  max={36}
-                  value={activeFieldConfig.fontSize ?? 14}
+                  min={10}
+                  max={48}
+                  value={activeFieldConfig.fontSize ?? 18}
                   onChange={(e) =>
                     handleFieldPropChange(selectedFieldKey, 'fontSize', parseInt(e.target.value, 10))
                   }
@@ -519,24 +544,49 @@ export default function CalibrationTab({
 
           {/* Mini Canvas Preview */}
           <div className="lg:col-span-5 bg-slate-950 p-3 rounded text-center space-y-2">
-            <div className="flex items-center justify-between text-xs text-slate-300">
+            <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
               <span className="font-bold flex items-center gap-1.5">
                 <Eye className="w-3 h-3 text-blue-400" />
                 Live Preview Kalibrasi
               </span>
-              <span className="text-[10px] text-slate-400">1-Bit Monokrom</span>
+              <div className="inline-flex rounded bg-slate-900 p-0.5 border border-slate-800 text-[10px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode('single')}
+                  className={`px-2 py-0.5 rounded transition ${
+                    previewMode === 'single'
+                      ? 'bg-blue-700 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Tunggal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode('multi')}
+                  className={`px-2 py-0.5 rounded transition ${
+                    previewMode === 'multi'
+                      ? 'bg-blue-700 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Multi-Obat
+                </button>
+              </div>
             </div>
 
             <div className="flex justify-center bg-slate-900 p-2 rounded">
               <canvas
                 ref={previewCanvasRef}
-                width={localCalib.printer?.lebarCanvas || 384}
-                height={localCalib.printer?.tinggiCanvas || 240}
+                width={localCalib.printer?.lebarCanvas || 640}
+                height={localCalib.printer?.tinggiCanvas || 384}
                 className="block max-w-full h-auto bg-white border border-slate-400 shadow-sm"
               />
             </div>
             <p className="text-[10px] text-slate-400">
-              Contoh pratinjau multi-obat (Tn. Hendra Wijaya - 2 Obat).
+              {previewMode === 'single'
+                ? 'Pratinjau 1-Bit Monokrom obat tunggal (Tn. Hendra Wijaya - 1 Obat).'
+                : 'Pratinjau 1-Bit Monokrom multi-obat (Tn. Hendra Wijaya - 2 Obat).'}
             </p>
           </div>
         </div>

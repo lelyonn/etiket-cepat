@@ -55,7 +55,7 @@ export function wrapText(ctx, text, maxWidth) {
 export function normalizeLabelData(input) {
   if (!input) {
     return {
-      header: { instansi: 'INSTALASI FARMASI', namaPasien: '', noResep: '', tanggal: '', tipeEtiket: 'dalam' },
+      header: { instansi: '', namaPasien: '', noResep: '', tanggal: '', tipeEtiket: 'dalam' },
       medicines: []
     };
   }
@@ -66,9 +66,9 @@ export function normalizeLabelData(input) {
   if (Array.isArray(input.medicines)) {
     return {
       header: {
-        instansi: input.header?.instansi || 'INSTALASI FARMASI',
+        instansi: input.header?.instansi || '',
         namaPasien: input.header?.namaPasien || '',
-        noResep: input.header?.noResep || '',
+        noResep: '',
         tanggal: input.header?.tanggal || '',
         tipeEtiket
       },
@@ -84,9 +84,9 @@ export function normalizeLabelData(input) {
 
   return {
     header: {
-      instansi: input.header?.instansi || 'INSTALASI FARMASI',
+      instansi: input.header?.instansi || '',
       namaPasien: input.header?.namaPasien || '',
-      noResep: input.header?.noResep || '',
+      noResep: '',
       tanggal: input.header?.tanggal || '',
       tipeEtiket
     },
@@ -98,26 +98,34 @@ export function normalizeLabelData(input) {
  * Hitung tinggi canvas yang dibutuhkan secara dinamis
  */
 export function calculateRequiredHeight(labelData, calibration = {}) {
-  const baseHeight = calibration.printer?.tinggiCanvas || 240;
+  const baseHeight = calibration.printer?.tinggiCanvas || 384;
   const autoHeight = calibration.printer?.autoHeightMulti ?? true;
   const meds = labelData.medicines || [];
   const isLuar = labelData.header?.tipeEtiket === 'luar';
-  const extraLuar = isLuar ? 28 : 0;
+  const isLandscape = (calibration.printer?.orientasi || 'landscape') === 'landscape';
 
+  if (isLandscape) {
+    // Pada mode landscape, tinggi canvas = lebar fisik roll thermal (384 px)
+    return baseHeight;
+  }
+
+  const extraLuar = isLuar ? 28 : 0;
   if (meds.length <= 1 || !autoHeight) {
     return baseHeight + extraLuar;
   }
 
-  // Header info (~48px) + per-obat (~76px) + footer (~24px) + extraLuar
   const estimatedHeight = 48 + (meds.length * 76) + 24 + extraLuar;
   return Math.max(baseHeight + extraLuar, estimatedHeight);
 }
 
 /**
- * Gambar bingkai etiket cadangan minimalis dan header informasi
+ * Gambar bingkai etiket cadangan minimalis dan header informasi (Landscape)
  */
-function drawLabelFrame(ctx, width, height, headerInfo = {}, isMultiMed = false) {
+function drawLabelFrame(ctx, width, height, headerInfo = {}, calibration = {}) {
   const isLuar = headerInfo.tipeEtiket === 'luar';
+  const instansi = (headerInfo.instansi || '').trim();
+  const hasInstansi = instansi !== '';
+  const headerFontSize = calibration.printer?.headerFontSize || 18;
 
   // Latar putih bersih
   ctx.fillStyle = '#FFFFFF';
@@ -131,57 +139,58 @@ function drawLabelFrame(ctx, width, height, headerInfo = {}, isMultiMed = false)
   ctx.lineWidth = 1;
   ctx.strokeRect(7, 7, width - 14, height - 14);
 
-  let headerStartY = 19;
-  let line1Y = 28;
+  let cursorY = 10;
 
   // BANNER INVERSI OBAT LUAR: Blok hitam pekat dengan teks putih tebal (Standar Permenkes)
   if (isLuar) {
     ctx.fillStyle = '#000000';
-    ctx.fillRect(8, 8, width - 16, 22);
+    ctx.fillRect(8, 8, width - 16, 28);
 
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = 'bold 11px system-ui, -apple-system, sans-serif';
+    ctx.font = 'bold 14px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('OBAT LUAR - TIDAK BOLEH DITELAN', width / 2, 19);
+    ctx.fillText('OBAT LUAR - TIDAK BOLEH DITELAN', width / 2, 22);
 
-    headerStartY = 41;
-    line1Y = 50;
+    cursorY = 38;
   }
 
-  // Header Instansi
-  const instansi = headerInfo.instansi || 'INSTALASI FARMASI';
-  ctx.fillStyle = '#000000';
-  ctx.font = 'bold 11px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(instansi, width / 2, headerStartY);
+  // Header Instansi (hanya digambar jika diisi)
+  if (hasInstansi) {
+    ctx.fillStyle = '#000000';
+    ctx.font = 'bold 14px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(instansi, width / 2, cursorY + 10);
 
-  // Garis pemisah header
-  ctx.beginPath();
-  ctx.moveTo(8, line1Y);
-  ctx.lineTo(width - 8, line1Y);
-  ctx.stroke();
+    const line1Y = cursorY + 22;
+    ctx.beginPath();
+    ctx.moveTo(8, line1Y);
+    ctx.lineTo(width - 8, line1Y);
+    ctx.stroke();
 
-  // Sub-header informasi pasien / resep jika diisi
-  const hasPatient = Boolean(headerInfo.namaPasien || headerInfo.noResep || headerInfo.tanggal);
+    cursorY = line1Y + 4;
+  }
+
+  // Sub-header informasi pasien & tanggal (tanpa No. Resep / RM)
+  const hasPatient = Boolean(headerInfo.namaPasien || headerInfo.tanggal);
   if (hasPatient) {
-    const subheaderY = isLuar ? 55 : 33;
-    const line2Y = isLuar ? 68 : 46;
+    const subheaderY = cursorY + 4;
+    const line2Y = cursorY + headerFontSize + 11;
 
-    ctx.font = 'bold 10px system-ui, -apple-system, sans-serif';
+    ctx.fillStyle = '#000000';
+    ctx.font = `bold ${headerFontSize}px system-ui, -apple-system, sans-serif`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
 
     const parts = [];
     if (headerInfo.namaPasien) parts.push(`Pasien: ${headerInfo.namaPasien}`);
-    if (headerInfo.noResep) parts.push(`No: ${headerInfo.noResep}`);
     if (headerInfo.tanggal) parts.push(`Tgl: ${headerInfo.tanggal}`);
 
-    const subheaderText = parts.join(' | ');
-    ctx.fillText(subheaderText, 14, subheaderY);
+    const subheaderText = parts.join('   |   ');
+    ctx.fillText(subheaderText, 18, subheaderY);
 
-    // Garis pemisah kedua di bawah nama pasien
+    // Garis pemisah di bawah nama pasien
     ctx.beginPath();
     ctx.moveTo(8, line2Y);
     ctx.lineTo(width - 8, line2Y);
@@ -189,16 +198,17 @@ function drawLabelFrame(ctx, width, height, headerInfo = {}, isMultiMed = false)
   }
 
   // Footer etiket
-  const footerY = height - 18;
+  const footerLineY = height - 32;
   ctx.beginPath();
-  ctx.moveTo(8, footerY - 5);
-  ctx.lineTo(width - 8, footerY - 5);
+  ctx.moveTo(8, footerLineY);
+  ctx.lineTo(width - 8, footerLineY);
   ctx.stroke();
 
-  ctx.font = 'bold 9px system-ui, -apple-system, sans-serif';
+  ctx.fillStyle = '#000000';
+  ctx.font = 'bold 13px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(isLuar ? 'OBAT LUAR' : 'SEMOGA LEKAS SEMBUH', width / 2, footerY + 2);
+  ctx.fillText(isLuar ? 'OBAT LUAR' : 'SEMOGA LEKAS SEMBUH', width / 2, height - 18);
 }
 
 /**
@@ -218,11 +228,14 @@ export function renderLabel(
   const meds = labelData.medicines.filter((m) => m && m.namaObat && String(m.namaObat).trim() !== '');
   const isMulti = meds.length > 1;
   const isLuar = labelData.header?.tipeEtiket === 'luar';
-  const luarOffset = isLuar ? 22 : 0;
+  const hasInstansi = Boolean((labelData.header?.instansi || '').trim());
+  const luarOffset = isLuar ? 28 : 0;
+  const instansiOffset = hasInstansi ? 24 : 0;
 
-  const width = calibration.printer?.lebarCanvas || 384;
+  const width = calibration.printer?.lebarCanvas || 640;
   const height = calculateRequiredHeight(labelData, calibration);
   const threshold = calibration.printer?.thresholdMonokrom || 140;
+  const headerFontSize = calibration.printer?.headerFontSize || 18;
 
   canvas.width = width;
   canvas.height = height;
@@ -236,7 +249,7 @@ export function renderLabel(
     ctx.fillRect(0, 0, width, height);
     ctx.drawImage(templateImage, 0, 0, width, height);
   } else {
-    drawLabelFrame(ctx, width, height, labelData.header, isMulti);
+    drawLabelFrame(ctx, width, height, labelData.header, calibration);
   }
 
   // 2. Render Konten Obat
@@ -246,9 +259,9 @@ export function renderLabel(
     // Mode Obat Tunggal (Single Medicine)
     const single = meds[0] || labelData.medicines[0] || {};
     const hasPatientSubheader = Boolean(
-      labelData.header?.namaPasien || labelData.header?.noResep || labelData.header?.tanggal
+      labelData.header?.namaPasien || labelData.header?.tanggal
     );
-    const yOffset = (hasPatientSubheader ? 18 : 0) + luarOffset;
+    const yOffset = (hasPatientSubheader ? headerFontSize + 7 : 0) + instansiOffset + luarOffset;
 
     fieldSchema.forEach((field) => {
       const rawVal = single[field.key];
@@ -257,11 +270,11 @@ export function renderLabel(
       }
 
       const fieldConfig = calibFields[field.key] || field.defaultPrint || {};
-      const x = fieldConfig.x ?? 16;
-      const y = (fieldConfig.y ?? 40) + yOffset;
-      const fontSize = fieldConfig.fontSize ?? 14;
+      const x = fieldConfig.x ?? 20;
+      const y = (fieldConfig.y ?? 26) + yOffset;
+      const fontSize = fieldConfig.fontSize ?? 20;
       const fontWeight = fieldConfig.fontWeight ?? 'bold';
-      const maxWidth = fieldConfig.maxWidth ?? (width - 32);
+      const maxWidth = fieldConfig.maxWidth ?? (width - 40);
       const align = fieldConfig.align ?? 'left';
       const prefix = fieldConfig.prefix ?? '';
 
@@ -286,8 +299,9 @@ export function renderLabel(
       ctx.restore();
     });
   } else {
-    // Mode Multi-Obat dalam 1 Kertas (Multi-Medicine)
-    const startY = (labelData.header.namaPasien || labelData.header.noResep ? 52 : 36) + luarOffset;
+    // Mode Multi-Obat dalam 1 Kertas Landscape
+    const hasPatientSubheader = Boolean(labelData.header?.namaPasien || labelData.header?.tanggal);
+    const startY = (hasPatientSubheader ? (headerFontSize + 29) : 20) + instansiOffset + luarOffset;
     let currentY = startY;
 
     meds.forEach((med, idx) => {
@@ -295,26 +309,26 @@ export function renderLabel(
 
       // Nama Obat & Sediaan (Baris 1)
       ctx.fillStyle = '#000000';
-      ctx.font = 'bold 15px system-ui, -apple-system, sans-serif';
+      ctx.font = 'bold 20px system-ui, -apple-system, sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
       const titleText = `${idx + 1}. ${med.namaObat}${med.jenisSediaan ? ` (${med.jenisSediaan})` : ''}`;
-      ctx.fillText(titleText, 14, currentY);
-      currentY += 19;
+      ctx.fillText(titleText, 18, currentY);
+      currentY += 25;
 
       // Aturan Pakai & Waktu Minum (Baris 2)
-      ctx.font = 'bold 14px system-ui, -apple-system, sans-serif';
+      ctx.font = 'bold 18px system-ui, -apple-system, sans-serif';
       const aturanText = `${med.aturanPakai || '-'}  •  ${med.waktuMinum || '-'}`;
-      ctx.fillText(aturanText, 26, currentY);
-      currentY += 18;
+      ctx.fillText(aturanText, 34, currentY);
+      currentY += 23;
 
       // Catatan Obat jika ada (Baris 3)
       if (med.catatan) {
-        ctx.font = 'italic 11px system-ui, -apple-system, sans-serif';
-        const noteLines = wrapText(ctx, `Ket: ${med.catatan}`, width - 42);
+        ctx.font = 'italic 15px system-ui, -apple-system, sans-serif';
+        const noteLines = wrapText(ctx, `Ket: ${med.catatan}`, width - 52);
         noteLines.forEach((nLine) => {
-          ctx.fillText(nLine, 26, currentY);
-          currentY += 14;
+          ctx.fillText(nLine, 34, currentY);
+          currentY += 18;
         });
       }
 
@@ -322,19 +336,19 @@ export function renderLabel(
 
       // Garis pemisah antar-obat (kecuali item terakhir)
       if (idx < meds.length - 1) {
-        currentY += 4;
+        currentY += 5;
         ctx.save();
         ctx.strokeStyle = '#000000';
         ctx.lineWidth = 1;
-        ctx.setLineDash([3, 3]);
+        ctx.setLineDash([4, 4]);
         ctx.beginPath();
-        ctx.moveTo(14, currentY);
-        ctx.lineTo(width - 14, currentY);
+        ctx.moveTo(18, currentY);
+        ctx.lineTo(width - 18, currentY);
         ctx.stroke();
         ctx.restore();
-        currentY += 8;
+        currentY += 9;
       } else {
-        currentY += 6;
+        currentY += 8;
       }
     });
   }
@@ -377,6 +391,31 @@ export function applyMonochromeFilter(ctx, width, height, threshold) {
   }
 
   ctx.putImageData(imgData, 0, 0);
+}
+
+/**
+ * Putar canvas landscape 90 derajat searah jarum jam agar lebarnya cocok
+ * dengan printhead 48mm / 384 piksel sebelum dikonversi ke ESC/POS raster.
+ */
+export function rotateCanvasForThermalPrint(sourceCanvas) {
+  if (!sourceCanvas || sourceCanvas.width <= sourceCanvas.height) {
+    return sourceCanvas;
+  }
+
+  const rotCanvas = document.createElement('canvas');
+  rotCanvas.width = sourceCanvas.height;
+  rotCanvas.height = sourceCanvas.width;
+
+  const rCtx = rotCanvas.getContext('2d', { willReadFrequently: true });
+  if (!rCtx) return sourceCanvas;
+
+  rCtx.fillStyle = '#FFFFFF';
+  rCtx.fillRect(0, 0, rotCanvas.width, rotCanvas.height);
+  rCtx.translate(rotCanvas.width, 0);
+  rCtx.rotate(Math.PI / 2);
+  rCtx.drawImage(sourceCanvas, 0, 0);
+
+  return rotCanvas;
 }
 
 /**
@@ -447,7 +486,7 @@ export async function renderBatchStripPng(
     }
   });
 
-  const width = calibration.printer?.lebarCanvas || 384;
+  const width = calibration.printer?.lebarCanvas || 640;
   const separatorHeight = 24;
 
   // Hitung total tinggi seluruh antrean secara tepat

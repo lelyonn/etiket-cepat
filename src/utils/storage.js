@@ -63,7 +63,7 @@ export async function getCalibration() {
   try {
     const calib = await get(STORAGE_KEYS.CALIBRATION);
     const defaultCalib = getDefaultCalibration();
-    if (!calib) {
+    if (!calib || !calib.printer?.version || calib.printer.version < 2) {
       await set(STORAGE_KEYS.CALIBRATION, defaultCalib);
       return defaultCalib;
     }
