@@ -15,7 +15,8 @@ class Database {
       events: [],
       tickets: [],
       checkins: [],
-      audit_logs: []
+      audit_logs: [],
+      shared_rooms: {}
     };
     this.isLoaded = false;
     this.init();
@@ -370,6 +371,25 @@ class Database {
 
   getAuditLogs(limit = 50) {
     return [...this.data.audit_logs].reverse().slice(0, limit);
+  }
+
+  // --- Shared Research Rooms ---
+  getSharedRoom(room) {
+    if (!this.data.shared_rooms) return null;
+    return this.data.shared_rooms[room] || null;
+  }
+
+  saveSharedRoom(room, data) {
+    if (!this.data.shared_rooms) {
+      this.data.shared_rooms = {};
+    }
+    const record = {
+      data,
+      updatedAt: new Date().toISOString()
+    };
+    this.data.shared_rooms[room] = record;
+    this.persistSync();
+    return record;
   }
 }
 

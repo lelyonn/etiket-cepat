@@ -355,3 +355,57 @@ export async function importAllData(jsonStringOrObject) {
     hasTemplate: !!data.template
   };
 }
+
+/**
+ * Encode data ruang (medicines, presets, room) ke string URL-safe Base64 (UTF-8)
+ * agar bisa dibagikan langsung lewat link/WhatsApp tanpa perlu server atau Cloudflare D1.
+ */
+export function encodeRoomSyncCode(payload) {
+  const json = JSON.stringify(payload);
+  const bytes = new TextEncoder().encode(json);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/**
+ * Decode string/URL sinkronisasi dari teman menjadi objek { room, medicines, presets }
+ */
+export function decodeRoomSyncCode(rawInput) {
+  let token = String(rawInput || '').trim();
+  if (!token) {
+    throw new Error('Kode atau link sinkronisasi kosong.');
+  }
+
+  // Jika user menempelkan URL lengkap (mis. https://.../ ?sync=...)
+  if (token.includes('sync=')) {
+    try {
+      const url = new URL(token.startsWith('http') ? token : `https://dummy.local/${token.replace(/^\?/, '')}`);
+      const param = url.searchParams.get('sync');
+      if (param) token = param;
+    } catch {
+      const match = token.match(/[?&]sync=([^&\s]+)/);
+      if (match) token = decodeURIComponent(match[1]);
+    }
+  }
+
+  let base64 = token.replace(/-/g, '+').replace(/_/g, '/');
+  while (base64.length % 4 !== 0) {
+    base64 += '=';
+  }
+
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const json = new TextDecoder().decode(bytes);
+  const parsed = JSON.parse(json);
+
+  if (!parsed || typeof parsed !== 'object' || (!Array.isArray(parsed.medicines) && !Array.isArray(parsed.presets))) {
+    throw new Error('Format kode sinkronisasi tidak valid.');
+  }
+  return parsed;
+}

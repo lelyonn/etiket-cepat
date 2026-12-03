@@ -26,7 +26,8 @@ import {
   RefreshCw,
   Sliders,
   Users,
-  BookmarkPlus
+  BookmarkPlus,
+  X
 } from 'lucide-react';
 import { renderLabel, canvasToMonochromeBitmap, rotateCanvasForThermalPrint, renderBatchStripPng } from '../utils/labelRenderer';
 import {
@@ -50,6 +51,51 @@ import BatchPatientModal from './BatchPatientModal';
 import ResearchLogbookModal from './ResearchLogbookModal';
 import ManagePresetsModal from './ManagePresetsModal';
 import SharedRoomModal from './SharedRoomModal';
+
+const MONTH_NAMES_ID = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember'
+];
+
+function getTodayFormatted() {
+  const now = new Date();
+  const d = String(now.getDate()).padStart(2, '0');
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  return `${d}/${m}/${now.getFullYear()}`;
+}
+
+function parseDateParts(dateStr) {
+  const now = new Date();
+  const fallback = {
+    day: now.getDate(),
+    month: now.getMonth() + 1,
+    year: now.getFullYear()
+  };
+  if (!dateStr || typeof dateStr !== 'string') return fallback;
+  const parts = dateStr.trim().split(/[/-]/).map((p) => parseInt(p, 10));
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return fallback;
+  const [day, month, year] = parts;
+  if (month < 1 || month > 12 || day < 1 || day > 31 || year < 1900 || year > 2100) {
+    return fallback;
+  }
+  return { day, month, year };
+}
+
+function formatDateParts(day, month, year) {
+  const maxDay = new Date(year, month, 0).getDate();
+  const safeDay = Math.min(Math.max(1, day), maxDay);
+  return `${String(safeDay).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`;
+}
 
 // Preset bawaan default jika pengguna belum menyesuaikan
 const DEFAULT_RESEARCH_PRESETS = [
@@ -109,14 +155,15 @@ export default function PrintTab({
   medicines,
   templateImage,
   queue,
-  setQueue
+  setQueue,
+  onRefreshAll
 }) {
   // Informasi Header Stiker (Pasien & Standar Obat Dalam/Luar)
   const [headerData, setHeaderData] = useState({
     instansi: '',
     namaPasien: '',
     noResep: '',
-    tanggal: new Date().toLocaleDateString('id-ID'),
+    tanggal: getTodayFormatted(),
     tipeEtiket: 'dalam' // 'dalam' = Etiket Putih | 'luar' = Inverted Black Banner
   });
 
@@ -131,6 +178,7 @@ export default function PrintTab({
   });
 
   const [editingIndex, setEditingIndex] = useState(-1);
+  const [editingQueueId, setEditingQueueId] = useState(null);
 
   // Autocomplete pencarian
   const [searchQuery, setSearchQuery] = useState('');
@@ -367,7 +415,62 @@ export default function PrintTab({
     }
   };
 
-  // Simpan stiker lengkap ke antrean
+  const handleEditQueueItem = (item, idx) => {
+    const labelData = item.data || item.values || {};
+    const header = labelData.header || {};
+    const meds = (labelData.medicines && labelData.medicines.length > 0
+      ? labelData.medicines
+      : [labelData]
+    ).map((m) => ({ ...m }));
+
+    setHeaderData({
+      instansi: '',
+      namaPasien: '',
+      noResep: '',
+      tanggal: getTodayFormatted(),
+      tipeEtiket: 'dalam',
+      ...header
+    });
+
+    if (meds.length === 1) {
+      const single = meds[0] || {};
+      const nextForm = {};
+      fieldSchema.forEach((f) => {
+        nextForm[f.key] = single[f.key] || '';
+      });
+      setLabelMedicines([]);
+      setCurrentDrugForm(nextForm);
+      setSearchQuery(single.namaObat || '');
+      setEditingIndex(-1);
+    } else {
+      setLabelMedicines(meds);
+      const first = meds[0] || {};
+      const nextForm = {};
+      fieldSchema.forEach((f) => {
+        nextForm[f.key] = first[f.key] || '';
+      });
+      setCurrentDrugForm(nextForm);
+      setSearchQuery(first.namaObat || '');
+      setEditingIndex(0);
+    }
+
+    setEditingQueueId(item.id);
+    addLog({ level: 'info', text: `Mengedit stiker #${idx + 1} dari antrean.` });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const cancelEditQueueItem = () => {
+    setEditingQueueId(null);
+    setLabelMedicines([]);
+    clearCurrentDrugForm();
+    setHeaderData((prev) => ({
+      ...prev,
+      namaPasien: '',
+      noResep: ''
+    }));
+  };
+
+  // Simpan stiker lengkap ke antrean (atau perbarui item antrean yang sedang diedit)
   const addCompletedPaperToQueue = () => {
     const primaryKey = fieldSchema[0]?.key || 'namaObat';
     let finalMedicines = [...labelMedicines];
@@ -379,30 +482,63 @@ export default function PrintTab({
         addLog({ level: 'error', text: 'Tidak ada obat yang valid untuk dimasukkan ke antrean.' });
         return;
       }
+    } else if (
+      editingIndex >= 0 &&
+      editingIndex < finalMedicines.length &&
+      currentDrugForm[primaryKey] &&
+      String(currentDrugForm[primaryKey]).trim() !== ''
+    ) {
+      finalMedicines[editingIndex] = { ...currentDrugForm };
     }
-
-    const newQueueItem = {
-      id: `paper-${Date.now()}`,
-      status: 'pending',
-      data: {
-        header: { ...headerData },
-        medicines: finalMedicines
-      },
-      copies: 1,
-      createdAt: new Date().toISOString()
-    };
-
-    setQueue((prev) => [...prev, newQueueItem]);
-    setLabelMedicines([]);
-    clearCurrentDrugForm();
 
     const maskedPatient = headerData.namaPasien
       ? ` • Pasien: ${headerData.namaPasien.slice(0, 2)}***`
       : '';
-    addLog({
-      level: 'success',
-      text: `Stiker masuk antrean (${headerData.tipeEtiket === 'luar' ? 'OBAT LUAR' : 'Obat Dalam'}${maskedPatient}).`
-    });
+
+    if (editingQueueId) {
+      setQueue((prev) =>
+        prev.map((item) =>
+          item.id === editingQueueId
+            ? {
+                ...item,
+                status: 'pending',
+                data: {
+                  header: { ...headerData },
+                  medicines: finalMedicines
+                }
+              }
+            : item
+        )
+      );
+      setEditingQueueId(null);
+      setLabelMedicines([]);
+      clearCurrentDrugForm();
+      addLog({
+        level: 'success',
+        text: `Perubahan stiker di antrean disimpan (${headerData.tipeEtiket === 'luar' ? 'OBAT LUAR' : 'Obat Dalam'}${maskedPatient}).`
+      });
+    } else {
+      const newQueueItem = {
+        id: `paper-${Date.now()}`,
+        status: 'pending',
+        selected: true,
+        data: {
+          header: { ...headerData },
+          medicines: finalMedicines
+        },
+        copies: 1,
+        createdAt: new Date().toISOString()
+      };
+
+      setQueue((prev) => [...prev, newQueueItem]);
+      setLabelMedicines([]);
+      clearCurrentDrugForm();
+
+      addLog({
+        level: 'success',
+        text: `Stiker masuk antrean (${headerData.tipeEtiket === 'luar' ? 'OBAT LUAR' : 'Obat Dalam'}${maskedPatient}).`
+      });
+    }
 
     setHeaderData((prev) => ({
       ...prev,
@@ -433,10 +569,43 @@ export default function PrintTab({
 
   const removeFromQueue = (id) => {
     setQueue((prev) => prev.filter((item) => item.id !== id));
+    if (editingQueueId === id) {
+      cancelEditQueueItem();
+    }
+  };
+
+  const requeueItem = (id) => {
+    setQueue((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, status: 'pending' } : item))
+    );
+    setIsPaused(false);
+    addLog({ level: 'info', text: 'Etiket disiapkan untuk cetak ulang.' });
+  };
+
+  const requeueAllDone = () => {
+    setQueue((prev) => prev.map((item) => ({ ...item, status: 'pending' })));
+    setIsPaused(false);
+    addLog({ level: 'info', text: 'Seluruh antrean disiapkan untuk cetak ulang.' });
+  };
+
+  const toggleSelectQueueItem = (id) => {
+    setQueue((prev) =>
+      prev.map((item) =>
+        item.id === id ? { ...item, selected: item.selected === false } : item
+      )
+    );
+  };
+
+  const toggleSelectAllQueue = () => {
+    const allSelectedNow = queue.length > 0 && queue.every((item) => item.selected !== false);
+    setQueue((prev) => prev.map((item) => ({ ...item, selected: !allSelectedNow })));
   };
 
   const clearQueue = async () => {
     setQueue([]);
+    if (editingQueueId) {
+      cancelEditQueueItem();
+    }
     await clearQueueCheckpoint();
     addLog({ level: 'info', text: 'Seluruh antrean cetak telah dikosongkan.' });
   };
@@ -447,6 +616,7 @@ export default function PrintTab({
       return;
     }
     setQueue([]);
+    setEditingQueueId(null);
     setLabelMedicines([]);
     clearCurrentDrugForm();
     await clearQueueCheckpoint();
@@ -454,7 +624,7 @@ export default function PrintTab({
       instansi: '',
       namaPasien: '',
       noResep: '',
-      tanggal: new Date().toLocaleDateString('id-ID'),
+      tanggal: getTodayFormatted(),
       tipeEtiket: 'dalam'
     });
     setStatusLogs([
@@ -482,6 +652,11 @@ export default function PrintTab({
   // PENCETAKAN STAGGERED BLE (Aman Hardware & Bisa Resume saat Ganti Roll)
   const handlePrintBluetoothStaggered = async () => {
     if (queue.length === 0 || isPrinting || isPrintingRef.current) return;
+    const selectedItems = queue.filter((q) => q.selected !== false);
+    if (selectedItems.length === 0) {
+      addLog({ level: 'error', text: 'Pilih minimal 1 etiket di antrean untuk dicetak.' });
+      return;
+    }
 
     isPrintingRef.current = true;
     pauseRequestedRef.current = false;
@@ -504,12 +679,31 @@ export default function PrintTab({
       }
 
       const totalItems = queue.length;
+      const isReprintAll = selectedItems.every((q) => q.status === 'done');
+      if (isReprintAll) {
+        setQueue((prev) =>
+          prev.map((q) => (q.selected !== false ? { ...q, status: 'pending' } : q))
+        );
+        addLog({
+          level: 'info',
+          text: `Memulai cetak ulang ${selectedItems.length} etiket terpilih...`
+        });
+      }
+
+      const printableIndices = queue.reduce((acc, q, idx) => {
+        if (q.selected !== false && (isReprintAll || q.status !== 'done')) {
+          acc.push(idx);
+        }
+        return acc;
+      }, []);
+      const lastPrintableIdx = printableIndices[printableIndices.length - 1] ?? -1;
+
       let processedCount = 0;
 
       for (let i = 0; i < totalItems; i++) {
         const item = queue[i];
 
-        if (item.status === 'done') {
+        if (item.selected === false || (!isReprintAll && item.status === 'done')) {
           processedCount++;
           continue;
         }
@@ -540,7 +734,7 @@ export default function PrintTab({
           if (pauseRequestedRef.current) {
             throw new Error('Pencetakan dibatalkan.');
           }
-          const isLastInQueue = i === totalItems - 1 && c === copies - 1;
+          const isLastInQueue = i === lastPrintableIdx && c === copies - 1;
           const payload = generateSingleLabelPacket(item, isLastInQueue);
 
           await sendRasterToCharacteristic(
@@ -621,16 +815,20 @@ export default function PrintTab({
 
   // Cetak Serial COM Port
   const handlePrintSerial = async () => {
-    if (queue.length === 0) return;
+    const selectedItems = queue.filter((q) => q.selected !== false);
+    if (selectedItems.length === 0) {
+      addLog({ level: 'error', text: 'Pilih minimal 1 etiket di antrean untuk dicetak.' });
+      return;
+    }
     setIsPrinting(true);
-    addLog({ level: 'info', text: 'Menghubungkan ke COM Port serial...' });
+    addLog({ level: 'info', text: `Menghubungkan ke COM Port serial (${selectedItems.length} etiket terpilih)...` });
 
     try {
       const tempCanvas = document.createElement('canvas');
       const threshold = calibration.printer?.thresholdMonokrom || 140;
       const allPackets = [];
 
-      queue.forEach((item, itemIdx) => {
+      selectedItems.forEach((item, itemIdx) => {
         const copies = Math.max(1, parseInt(item.copies, 10) || 1);
         const labelPayload = item.data || item.values || item;
         renderLabel(tempCanvas, labelPayload, fieldSchema, calibration, templateImage, false);
@@ -638,7 +836,7 @@ export default function PrintTab({
         const { bitmap } = canvasToMonochromeBitmap(printCanvas, threshold);
 
         for (let c = 0; c < copies; c++) {
-          const isLast = itemIdx === queue.length - 1 && c === copies - 1;
+          const isLast = itemIdx === selectedItems.length - 1 && c === copies - 1;
           const packet = buildEscPosRasterPayload(bitmap, printCanvas.width, printCanvas.height, isLast ? 40 : 18);
           allPackets.push(packet);
         }
@@ -663,10 +861,14 @@ export default function PrintTab({
 
   // Unduh PNG Strip
   const handleDownloadBatchPng = async () => {
-    if (queue.length === 0) return;
+    const selectedItems = queue.filter((q) => q.selected !== false);
+    if (selectedItems.length === 0) {
+      addLog({ level: 'error', text: 'Pilih minimal 1 etiket di antrean untuk diunduh.' });
+      return;
+    }
     try {
       addLog({ level: 'info', text: 'Menghasilkan berkas gambar PNG vertikal...' });
-      const res = await renderBatchStripPng(queue, fieldSchema, calibration, templateImage);
+      const res = await renderBatchStripPng(selectedItems, fieldSchema, calibration, templateImage);
       addLog({ level: 'success', text: `PNG strip (${res.count} stiker) berhasil diunduh.` });
     } catch (err) {
       addLog({ level: 'error', text: `Gagal unduh PNG: ${err.message}` });
@@ -675,6 +877,18 @@ export default function PrintTab({
 
   const pendingCount = queue.filter((q) => q.status !== 'done').length;
   const doneCount = queue.filter((q) => q.status === 'done').length;
+  const selectedQueue = queue.filter((q) => q.selected !== false);
+  const selectedCount = selectedQueue.length;
+  const selectedPendingCount = selectedQueue.filter((q) => q.status !== 'done').length;
+  const allSelected = queue.length > 0 && selectedCount === queue.length;
+  const dateParts = parseDateParts(headerData.tanggal);
+  const currentYear = new Date().getFullYear();
+  const yearOptions = Array.from(
+    new Set([
+      ...Array.from({ length: 8 }, (_, idx) => currentYear - 2 + idx),
+      dateParts.year
+    ])
+  ).sort((a, b) => a - b);
 
   return (
     <div className="space-y-4 pb-24 lg:pb-0">
@@ -732,6 +946,21 @@ export default function PrintTab({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* KOLOM KIRI: FORMULIR INPUT */}
         <div className="lg:col-span-7 space-y-4">
+          {editingQueueId && (
+            <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-amber-900 font-semibold">
+                <Edit3 className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>Sedang mengedit stiker dari antrean.</span>
+              </div>
+              <button
+                type="button"
+                onClick={cancelEditQueueItem}
+                className="text-rose-700 hover:underline font-bold shrink-0"
+              >
+                Batal Edit
+              </button>
+            </div>
+          )}
           {/* IDENTITAS PASIEN, RESEP & TOGGLE STANDAR OBAT LUAR */}
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-3">
             <div className="flex items-center justify-between border-b border-slate-100 pb-2">
@@ -813,14 +1042,71 @@ export default function PrintTab({
                 <label className="block text-[11px] font-semibold text-slate-700 mb-1">
                   Tanggal
                 </label>
-                <input
-                  type="text"
-                  value={headerData.tanggal}
-                  onChange={(e) => setHeaderData({ ...headerData, tanggal: e.target.value })}
-                  placeholder="DD/MM/YYYY"
-                  autoComplete="off"
-                  className="w-full px-3 py-2 text-base sm:text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-blue-900 font-medium"
-                />
+                <div className="grid grid-cols-3 gap-1.5">
+                  <select
+                    aria-label="Tanggal"
+                    value={dateParts.day}
+                    onChange={(e) =>
+                      setHeaderData({
+                        ...headerData,
+                        tanggal: formatDateParts(
+                          parseInt(e.target.value, 10),
+                          dateParts.month,
+                          dateParts.year
+                        )
+                      })
+                    }
+                    className="w-full px-2 py-2 text-sm sm:text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-blue-900 font-medium"
+                  >
+                    {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
+                      <option key={d} value={d}>
+                        {String(d).padStart(2, '0')}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Bulan"
+                    value={dateParts.month}
+                    onChange={(e) =>
+                      setHeaderData({
+                        ...headerData,
+                        tanggal: formatDateParts(
+                          dateParts.day,
+                          parseInt(e.target.value, 10),
+                          dateParts.year
+                        )
+                      })
+                    }
+                    className="w-full px-2 py-2 text-sm sm:text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-blue-900 font-medium"
+                  >
+                    {MONTH_NAMES_ID.map((name, idx) => (
+                      <option key={name} value={idx + 1}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Tahun"
+                    value={dateParts.year}
+                    onChange={(e) =>
+                      setHeaderData({
+                        ...headerData,
+                        tanggal: formatDateParts(
+                          dateParts.day,
+                          dateParts.month,
+                          parseInt(e.target.value, 10)
+                        )
+                      })
+                    }
+                    className="w-full px-2 py-2 text-sm sm:text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-blue-900 font-medium"
+                  >
+                    {yearOptions.map((y) => (
+                      <option key={y} value={y}>
+                        {y}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             </div>
           </div>
@@ -929,9 +1215,23 @@ export default function PrintTab({
                   }}
                   placeholder="Ketik nama obat..."
                   autoComplete="off"
-                  className="w-full pl-8 pr-3 py-2 text-base sm:text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-blue-900 font-medium"
+                  className="w-full pl-8 pr-8 py-2 text-base sm:text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-blue-900 font-medium"
                 />
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-3 sm:top-2.5" />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setShowSuggestions(false);
+                      setHighlightedIndex(-1);
+                    }}
+                    title="Bersihkan pencarian"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-rose-600 rounded"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
 
               {showSuggestions && filteredMedicines.length > 0 && (
@@ -966,14 +1266,26 @@ export default function PrintTab({
                       {field.required && <span className="text-rose-500 ml-1">*</span>}
                     </label>
 
-                    <input
-                      type="text"
-                      value={value}
-                      onChange={(e) => handleDrugFieldChange(field.key, e.target.value)}
-                      placeholder={field.placeholder || `Masukkan ${field.label}...`}
-                      autoComplete="off"
-                      className="w-full px-3 py-2 text-base sm:text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-900 font-medium"
-                    />
+                    <div className="relative">
+                      <input
+                        type="text"
+                        value={value}
+                        onChange={(e) => handleDrugFieldChange(field.key, e.target.value)}
+                        placeholder={field.placeholder || `Masukkan ${field.label}...`}
+                        autoComplete="off"
+                        className="w-full pl-3 pr-8 py-2 text-base sm:text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-900 font-medium"
+                      />
+                      {value && (
+                        <button
+                          type="button"
+                          onClick={() => handleDrugFieldChange(field.key, '')}
+                          title={`Hapus ${field.label}`}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-rose-600 rounded"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
 
                     {field.quickOptions && field.quickOptions.length > 0 && (
                       <div className="flex flex-wrap gap-1 pt-1">
@@ -1019,10 +1331,16 @@ export default function PrintTab({
               <button
                 type="button"
                 onClick={addCompletedPaperToQueue}
-                className="bg-slate-900 hover:bg-slate-800 text-white px-5 py-2.5 rounded-lg text-xs sm:text-sm font-bold shadow-xs flex items-center justify-center gap-2 min-h-[44px] transition"
+                className={`px-5 py-2.5 rounded-lg text-xs sm:text-sm font-bold shadow-xs flex items-center justify-center gap-2 min-h-[44px] transition text-white ${
+                  editingQueueId
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-slate-900 hover:bg-slate-800'
+                }`}
               >
-                <span>Simpan Stiker ke Antrean</span>
-                <kbd className="hidden sm:inline px-1.5 py-0.5 text-[10px] bg-slate-800 border border-slate-700 rounded font-mono text-slate-300">
+                <span>
+                  {editingQueueId ? 'Simpan Perubahan Antrean' : 'Simpan Stiker ke Antrean'}
+                </span>
+                <kbd className="hidden sm:inline px-1.5 py-0.5 text-[10px] bg-black/20 border border-white/20 rounded font-mono text-slate-200">
                   Ctrl + Enter
                 </kbd>
               </button>
@@ -1087,6 +1405,17 @@ export default function PrintTab({
               </div>
 
               <div className="flex items-center space-x-2">
+                {doneCount > 0 && !isPrinting && (
+                  <button
+                    type="button"
+                    onClick={requeueAllDone}
+                    className="text-[11px] text-blue-700 hover:underline flex items-center gap-0.5 font-semibold"
+                    title="Reset status selesai agar semua stiker bisa dicetak ulang"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Cetak Ulang
+                  </button>
+                )}
                 {queue.length > 0 && (
                   <button
                     type="button"
@@ -1120,6 +1449,25 @@ export default function PrintTab({
               </div>
             )}
 
+            {/* Bar Pilih Semua (Print Selection) */}
+            {queue.length > 0 && (
+              <div className="flex items-center justify-between px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px]">
+                <label className="flex items-center gap-2 cursor-pointer select-none font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={allSelected}
+                    disabled={isPrinting}
+                    onChange={toggleSelectAllQueue}
+                    className="w-3.5 h-3.5 rounded border-slate-300 text-blue-900 focus:ring-blue-900"
+                  />
+                  <span>Pilih Semua untuk Cetak</span>
+                </label>
+                <span className="font-bold text-blue-900">
+                  {selectedCount}/{queue.length} dipilih
+                </span>
+              </div>
+            )}
+
             {/* Daftar Antrean dengan Checkpoint Status */}
             {queue.length === 0 ? (
               <div className="py-8 text-center text-slate-400 text-xs border border-dashed border-slate-200 rounded-xl space-y-1">
@@ -1137,44 +1485,67 @@ export default function PrintTab({
                   const isLuar = labelData.header?.tipeEtiket === 'luar';
                   const isDone = item.status === 'done';
                   const isPrintingThis = idx === activePrintingIndex && isPrinting;
+                  const isEditingThis = item.id === editingQueueId;
+                  const isSelected = item.selected !== false;
 
                   return (
                     <div
                       key={item.id}
                       className={`pt-2 p-2 rounded-lg flex items-center justify-between text-xs transition ${
-                        isDone
+                        !isSelected
+                          ? 'bg-slate-50/50 border border-slate-200/70 opacity-60'
+                          : isEditingThis
+                          ? 'bg-amber-50 border border-amber-300 ring-2 ring-amber-400/30'
+                          : isDone
                           ? 'bg-emerald-50/70 border border-emerald-200 opacity-80'
                           : isPrintingThis
                           ? 'bg-blue-50 border border-blue-300 ring-2 ring-blue-400/20'
                           : 'bg-slate-50 border border-slate-200'
                       }`}
                     >
-                      <div className="flex-1 min-w-0 pr-2">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={`w-2 h-2 rounded-full shrink-0 ${
-                              isDone
-                                ? 'bg-emerald-500'
-                                : isPrintingThis
-                                ? 'bg-blue-500 animate-ping'
-                                : 'bg-slate-300'
-                            }`}
-                          />
-                          <p className="font-bold text-slate-900 truncate">
-                            #{idx + 1}. {patientName ? `Pasien: ${patientName}` : meds[0]?.namaObat || 'Etiket'}
+                      <div className="flex items-center gap-2 flex-1 min-w-0 pr-2">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          disabled={isPrinting}
+                          onChange={() => toggleSelectQueueItem(item.id)}
+                          aria-label={`Pilih stiker ${idx + 1}`}
+                          className="w-3.5 h-3.5 shrink-0 rounded border-slate-300 text-blue-900 focus:ring-blue-900"
+                        />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                isEditingThis
+                                  ? 'bg-amber-500'
+                                  : isDone
+                                  ? 'bg-emerald-500'
+                                  : isPrintingThis
+                                  ? 'bg-blue-500 animate-ping'
+                                  : 'bg-slate-300'
+                              }`}
+                            />
+                            <p className="font-bold text-slate-900 truncate">
+                              #{idx + 1}. {patientName ? `Pasien: ${patientName}` : meds[0]?.namaObat || 'Etiket'}
+                            </p>
+                            {isEditingThis && (
+                              <span className="text-[9px] bg-amber-600 text-white font-mono px-1 rounded uppercase">
+                                Diedit
+                              </span>
+                            )}
+                            {isLuar && (
+                              <span className="text-[9px] bg-slate-900 text-white font-mono px-1 rounded uppercase">
+                                Luar
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500 truncate pl-3.5">
+                            {meds.map((m) => m.namaObat).filter(Boolean).join(', ')}
                           </p>
-                          {isLuar && (
-                            <span className="text-[9px] bg-slate-900 text-white font-mono px-1 rounded uppercase">
-                              Luar
-                            </span>
-                          )}
                         </div>
-                        <p className="text-[11px] text-slate-500 truncate pl-3.5">
-                          {meds.map((m) => m.namaObat).filter(Boolean).join(', ')}
-                        </p>
                       </div>
 
-                      {/* Kontrol Kopi & Hapus */}
+                      {/* Kontrol Kopi, Edit & Hapus */}
                       <div className="flex items-center space-x-1 shrink-0">
                         <button
                           type="button"
@@ -1195,11 +1566,36 @@ export default function PrintTab({
                         >
                           +
                         </button>
+                        {isDone && (
+                          <button
+                            type="button"
+                            disabled={isPrinting}
+                            onClick={() => requeueItem(item.id)}
+                            title="Siapkan untuk cetak ulang"
+                            className="ml-1 text-emerald-700 hover:text-blue-700 p-0.5 rounded"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isPrinting}
+                          onClick={() => handleEditQueueItem(item, idx)}
+                          title="Edit obat & etiket di antrean"
+                          className={`ml-1 p-0.5 rounded transition ${
+                            isEditingThis
+                              ? 'text-amber-700 bg-amber-100'
+                              : 'text-slate-500 hover:text-blue-700'
+                          }`}
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           disabled={isPrinting}
                           onClick={() => removeFromQueue(item.id)}
-                          className="ml-1 text-slate-400 hover:text-rose-600 p-0.5 rounded"
+                          title="Hapus dari antrean"
+                          className="text-slate-400 hover:text-rose-600 p-0.5 rounded"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1215,10 +1611,10 @@ export default function PrintTab({
               <div className="flex gap-2">
                 <button
                   type="button"
-                  disabled={queue.length === 0 || (isPrinting && !isPaused)}
+                  disabled={selectedCount === 0 || (isPrinting && !isPaused)}
                   onClick={handlePrintBluetoothStaggered}
                   className={`flex-1 py-3 px-4 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition min-h-[46px] ${
-                    queue.length > 0 && !isPrinting
+                    selectedCount > 0 && !isPrinting
                       ? 'bg-blue-900 hover:bg-blue-800 text-white shadow-xs'
                       : 'bg-slate-200 text-slate-400 cursor-not-allowed'
                   }`}
@@ -1226,8 +1622,12 @@ export default function PrintTab({
                   <Bluetooth className="w-4 h-4" />
                   <span>
                     {isPaused
-                      ? `Lanjutkan Sisa Antrean (${pendingCount} Stiker)`
-                      : `Cetak Bluetooth (Staggered Safe Loop)`}
+                      ? `Lanjutkan Sisa Terpilih (${selectedPendingCount} Stiker)`
+                      : selectedCount === 0
+                      ? 'Pilih Etiket di Antrean'
+                      : selectedPendingCount === 0
+                      ? `Cetak Ulang Terpilih (${selectedCount} Stiker)`
+                      : `Cetak Terpilih (${selectedCount} Stiker)`}
                   </span>
                 </button>
 
@@ -1247,10 +1647,10 @@ export default function PrintTab({
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  disabled={queue.length === 0 || isPrinting}
+                  disabled={selectedCount === 0 || isPrinting}
                   onClick={handlePrintSerial}
                   className={`py-2.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 border transition ${
-                    queue.length > 0 && !isPrinting
+                    selectedCount > 0 && !isPrinting
                       ? 'bg-slate-900 hover:bg-slate-800 text-white border-slate-900'
                       : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
                   }`}
@@ -1261,10 +1661,10 @@ export default function PrintTab({
 
                 <button
                   type="button"
-                  disabled={queue.length === 0 || isPrinting}
+                  disabled={selectedCount === 0 || isPrinting}
                   onClick={handleDownloadBatchPng}
                   className={`py-2.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 border transition ${
-                    queue.length > 0 && !isPrinting
+                    selectedCount > 0 && !isPrinting
                       ? 'bg-white hover:bg-slate-50 text-slate-800 border-slate-300'
                       : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
                   }`}
@@ -1350,14 +1750,20 @@ export default function PrintTab({
         </div>
 
         <div className="flex items-center space-x-2">
-          {queue.length > 0 && !isPrinting && (
+          {selectedCount > 0 && !isPrinting && (
             <button
               type="button"
               onClick={handlePrintBluetoothStaggered}
               className="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-md min-h-[40px]"
             >
               <Bluetooth className="w-3.5 h-3.5" />
-              <span>{isPaused ? 'Resume' : 'Cetak BLE'}</span>
+              <span>
+                {isPaused
+                  ? 'Resume'
+                  : selectedPendingCount === 0
+                  ? `Cetak Ulang (${selectedCount})`
+                  : `Cetak (${selectedCount})`}
+              </span>
             </button>
           )}
 
@@ -1375,10 +1781,12 @@ export default function PrintTab({
           <button
             type="button"
             onClick={addCompletedPaperToQueue}
-            className="bg-white text-slate-950 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1 min-h-[40px]"
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1 min-h-[40px] ${
+              editingQueueId ? 'bg-amber-500 text-white' : 'bg-white text-slate-950'
+            }`}
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Simpan</span>
+            {editingQueueId ? <Edit3 className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+            <span>{editingQueueId ? 'Update' : 'Simpan'}</span>
           </button>
         </div>
       </div>
@@ -1411,6 +1819,7 @@ export default function PrintTab({
           if (updatedPresets) setCustomPresets(updatedPresets);
           const savedRoom = await getSharedRoom();
           setCurrentRoom(savedRoom);
+          if (onRefreshAll) await onRefreshAll();
         }}
       />
     </div>

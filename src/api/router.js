@@ -3,6 +3,7 @@ import { eventController } from './controllers/eventController.js';
 import { ticketController } from './controllers/ticketController.js';
 import { auditController } from './controllers/auditController.js';
 import { authenticate, requireRole, rateLimiter } from './middleware/auth.js';
+import { db } from './db/database.js';
 
 const authRateLimiter = rateLimiter(60 * 1000, 15); // Max 15 per menit
 const verifyRateLimiter = rateLimiter(60 * 1000, 120); // Max 120 scan per menit
@@ -175,6 +176,45 @@ export async function handleApiRequest(req, res) {
       if (!authenticate(req, res)) return;
       if (!requireRole('admin')(req, res)) return;
       return await auditController.list(req, res, urlObj.searchParams);
+    }
+
+    // 14. Shared Research Room Sync (GET & POST /api/sync)
+    if (method === 'GET' && pathname === '/sync') {
+      const room = (urlObj.searchParams.get('room') || '').trim().toUpperCase();
+      if (!room) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: false, error: 'Parameter room wajib diisi.' }));
+      }
+      const record = db.getSharedRoom(room);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(
+        JSON.stringify({
+          success: true,
+          room,
+          updatedAt: record?.updatedAt || null,
+          data: record?.data || null
+        })
+      );
+    }
+
+    if (method === 'POST' && pathname === '/sync') {
+      const body = await parseJsonBody(req);
+      const room = String(body.room || '').trim().toUpperCase();
+      const data = body.data;
+      if (!room || !data) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: false, error: 'Data room dan payload wajib disertakan.' }));
+      }
+      const record = db.saveSharedRoom(room, data);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(
+        JSON.stringify({
+          success: true,
+          room,
+          updatedAt: record.updatedAt,
+          message: `Data ruang ${room} berhasil disimpan.`
+        })
+      );
     }
 
     // 404 Route Not Found

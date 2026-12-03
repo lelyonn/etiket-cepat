@@ -4,7 +4,15 @@ import PrintTab from './components/PrintTab';
 import MedicineTab from './components/MedicineTab';
 import CalibrationTab from './components/CalibrationTab';
 import { DEFAULT_FIELD_SCHEMA } from './config/appConfig';
-import { getCalibration, getMedicines, getTemplate } from './utils/storage';
+import {
+  getCalibration,
+  getMedicines,
+  getTemplate,
+  saveMedicines,
+  saveCustomPresets,
+  saveSharedRoom,
+  decodeRoomSyncCode
+} from './utils/storage';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('print');
@@ -17,6 +25,26 @@ export default function App() {
 
   const loadInitialData = useCallback(async () => {
     try {
+      const params = new URLSearchParams(window.location.search);
+      const syncToken = params.get('sync');
+      if (syncToken) {
+        try {
+          const decoded = decodeRoomSyncCode(syncToken);
+          if (Array.isArray(decoded.medicines)) {
+            await saveMedicines(decoded.medicines);
+          }
+          if (Array.isArray(decoded.presets)) {
+            await saveCustomPresets(decoded.presets);
+          }
+          if (decoded.room) {
+            await saveSharedRoom(decoded.room);
+          }
+          window.history.replaceState({}, '', window.location.pathname);
+        } catch (syncErr) {
+          console.error('Gagal memproses link sinkronisasi:', syncErr);
+        }
+      }
+
       const [calibData, medsData, templateDataUrl] = await Promise.all([
         getCalibration(),
         getMedicines(),
@@ -72,6 +100,7 @@ export default function App() {
             templateImage={templateImage}
             queue={queue}
             setQueue={setQueue}
+            onRefreshAll={loadInitialData}
           />
         )}
 

@@ -16,31 +16,40 @@ export async function onRequestGet({ request, env }) {
   }
 
   try {
-    if (env.DB) {
-      // Pastikan tabel siap
-      await env.DB.prepare(
-        `CREATE TABLE IF NOT EXISTS shared_rooms (
-          room TEXT PRIMARY KEY,
-          data TEXT NOT NULL,
-          updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        )`
-      ).run();
+    if (!env.DB) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          code: 'D1_NOT_CONFIGURED',
+          error: 'Database cloud (Cloudflare D1 binding "DB") belum dikonfigurasi di Cloudflare Pages Dashboard.'
+        }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
 
-      const result = await env.DB.prepare(
-        'SELECT data, updated_at FROM shared_rooms WHERE room = ?'
-      ).bind(room).first();
+    // Pastikan tabel siap
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS shared_rooms (
+        room TEXT PRIMARY KEY,
+        data TEXT NOT NULL,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      )`
+    ).run();
 
-      if (result && result.data) {
-        return new Response(
-          JSON.stringify({
-            success: true,
-            room,
-            updatedAt: result.updated_at,
-            data: JSON.parse(result.data)
-          }),
-          { headers: { 'Content-Type': 'application/json' } }
-        );
-      }
+    const result = await env.DB.prepare(
+      'SELECT data, updated_at FROM shared_rooms WHERE room = ?'
+    ).bind(room).first();
+
+    if (result && result.data) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          room,
+          updatedAt: result.updated_at,
+          data: JSON.parse(result.data)
+        }),
+        { headers: { 'Content-Type': 'application/json' } }
+      );
     }
 
     return new Response(
@@ -73,39 +82,37 @@ export async function onRequestPost({ request, env }) {
       );
     }
 
-    if (env.DB) {
-      await env.DB.prepare(
-        `CREATE TABLE IF NOT EXISTS shared_rooms (
-          room TEXT PRIMARY KEY,
-          data TEXT NOT NULL,
-          updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        )`
-      ).run();
-
-      const jsonStr = JSON.stringify(data);
-      await env.DB.prepare(
-        `INSERT INTO shared_rooms (room, data, updated_at)
-         VALUES (?, ?, CURRENT_TIMESTAMP)
-         ON CONFLICT(room) DO UPDATE SET data = excluded.data, updated_at = CURRENT_TIMESTAMP`
-      ).bind(room, jsonStr).run();
-
+    if (!env.DB) {
       return new Response(
         JSON.stringify({
-          success: true,
-          room,
-          message: `Data ruang ${room} berhasil disimpan ke cloud.`
+          success: false,
+          code: 'D1_NOT_CONFIGURED',
+          error: 'Database cloud (Cloudflare D1 binding "DB") belum dikonfigurasi di Cloudflare Pages Dashboard.'
         }),
-        { headers: { 'Content-Type': 'application/json' } }
+        { status: 503, headers: { 'Content-Type': 'application/json' } }
       );
     }
 
-    // Jika D1 belum dibind, berikan konfirmasi graceful
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS shared_rooms (
+        room TEXT PRIMARY KEY,
+        data TEXT NOT NULL,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      )`
+    ).run();
+
+    const jsonStr = JSON.stringify(data);
+    await env.DB.prepare(
+      `INSERT INTO shared_rooms (room, data, updated_at)
+       VALUES (?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(room) DO UPDATE SET data = excluded.data, updated_at = CURRENT_TIMESTAMP`
+    ).bind(room, jsonStr).run();
+
     return new Response(
       JSON.stringify({
         success: true,
         room,
-        isLocalOnly: true,
-        message: `Koneksi cloud siap. Silakan kaitkan D1 binding (DB) di Cloudflare Dashboard untuk persistensi permanen.`
+        message: `Data ruang ${room} berhasil disimpan ke cloud.`
       }),
       { headers: { 'Content-Type': 'application/json' } }
     );
