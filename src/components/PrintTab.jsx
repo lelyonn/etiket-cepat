@@ -149,6 +149,24 @@ const DEFAULT_RESEARCH_PRESETS = [
   }
 ];
 
+const PATIENT_PREFIXES = ['An.', 'Tn.', 'Ny.'];
+
+const getActivePatientPrefix = (name) => {
+  const trimmed = String(name || '').trimStart();
+  return PATIENT_PREFIXES.find((p) => trimmed.startsWith(`${p} `) || trimmed === p) || '';
+};
+
+const togglePatientPrefix = (currentName, prefix) => {
+  const trimmedStart = String(currentName || '').trimStart();
+  const active = getActivePatientPrefix(trimmedStart);
+  const withoutPrefix = active ? trimmedStart.slice(active.length).trimStart() : trimmedStart;
+
+  if (active === prefix) {
+    return withoutPrefix;
+  }
+  return withoutPrefix ? `${prefix} ${withoutPrefix}` : `${prefix} `;
+};
+
 export default function PrintTab({
   fieldSchema,
   calibration,
@@ -1023,14 +1041,40 @@ export default function PrintTab({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  Nama Pasien / Subjek
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-[11px] font-semibold text-slate-700">
+                    Nama Pasien / Subjek
+                  </label>
+                  <div className="flex items-center gap-1" role="group" aria-label="Sapaan Pasien">
+                    {PATIENT_PREFIXES.map((prefix) => {
+                      const isActive = getActivePatientPrefix(headerData.namaPasien) === prefix;
+                      return (
+                        <button
+                          key={prefix}
+                          type="button"
+                          onClick={() =>
+                            setHeaderData((prev) => ({
+                              ...prev,
+                              namaPasien: togglePatientPrefix(prev.namaPasien, prefix)
+                            }))
+                          }
+                          className={`px-2 py-0.5 rounded text-[11px] font-bold transition ${
+                            isActive
+                              ? 'bg-blue-900 text-white shadow-xs'
+                              : 'bg-slate-100 text-slate-600 border border-slate-300 hover:bg-slate-200'
+                          }`}
+                        >
+                          {prefix}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
                 <input
                   type="text"
                   value={headerData.namaPasien}
                   onChange={(e) => setHeaderData({ ...headerData, namaPasien: e.target.value })}
-                  placeholder="Contoh: Subjek-01"
+                  placeholder="Contoh: Budi Santoso / Subjek-01"
                   autoComplete="off"
                   autoCorrect="off"
                   spellCheck="false"
